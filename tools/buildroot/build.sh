@@ -127,6 +127,11 @@
 #   --gdb                 (in --dev-env and --max-env, not --bash-env) add gdb and gdbserver (about 12 MB installed in Alpine; with python
 #                         off); programs built on the target with gcc -g can then be debugged
 #   --no-gdb              leave it out (the default, except --dev-env)
+#   --cgroups             cgroups (v2) with the memory controller: mounted at /sys/fs/cgroup at boot,
+#                         memory enabled for child groups (mkdir /sys/fs/cgroup/g; echo 64M >
+#                         /sys/fs/cgroup/g/memory.max; echo $$ > /sys/fs/cgroup/g/cgroup.procs).
+#                         Costs a little on every page fault and fork (memory accounting)
+#   --no-cgroups          leave them out (the default)
 #   --no-bash-dev         leave it out (the default, except --bash-env and --max-env; undoes --bash-dev)
 #   --no-upx              leave UPX out
 #   --xz                  compress kernel + rootfs with xz instead of zstd: ~12% smaller for
@@ -229,7 +234,7 @@ trap 'die "aborted at line $LINENO"' ERR
 #  Arguments
 # ══════════════════════════════════════════════════════════════════════════════
 
-MODE="" W=0 H=0 BPP=0 BOOT_BPP=0 MIN=0 DRY=0 INCR=0 VID_MODE="" SDL="" SDLNET=0 RELEASE=0 PICKED="" MLTERM=1 ADIE=1 SHELLCHECK=1 TCC="" WINCC="" UPX=1 VIM=0 KBD="" JA=0 WORDS=1 BEEP=1 NICEFIX=1 BASHDEV=0 BASHDB=0 GDB=0 ALL=0 MAN="" GCC=1 XZ=0 APIC=0 SMP=0 CLEAN=0 FRESH=0 REUSE=0
+MODE="" W=0 H=0 BPP=0 BOOT_BPP=0 MIN=0 DRY=0 INCR=0 VID_MODE="" SDL="" SDLNET=0 RELEASE=0 PICKED="" MLTERM=1 ADIE=1 SHELLCHECK=1 TCC="" WINCC="" UPX=1 VIM=0 KBD="" JA=0 WORDS=1 BEEP=1 NICEFIX=1 BASHDEV=0 BASHDB=0 GDB=0 CGROUPS=0 ALL=0 MAN="" GCC=1 XZ=0 APIC=0 SMP=0 CLEAN=0 FRESH=0 REUSE=0
 ARGS=("$@")                                     # for --all: passed on to every image
 set_mode() { [[ -z "$MODE" ]] || die "choose only one of --no-gui / --qemu / --vesa / --min"; MODE=$1; }
 parse_vesa() {
@@ -304,6 +309,8 @@ while (($#)); do
         --no-bashdb)      BASHDB=0 ;;
         --gdb)            GDB=1 ;;
         --no-gdb)         GDB=0 ;;
+        --cgroups)        CGROUPS=1 ;;
+        --no-cgroups)     CGROUPS=0 ;;
         --no-bash-dev)    BASHDEV=0 ;;
         --no-upx)         UPX=0 ;;
         --gcc)            GCC=1 ;;
@@ -448,6 +455,7 @@ if [[ "$MODE" != smoke ]]; then                  # extras get their own name: no
     ((BASHDEV)) && NAME+="-bashdev"
     ((BASHDB)) && NAME+="-bashdb"
     ((GDB)) && NAME+="-gdb"
+    ((CGROUPS)) && NAME+="-cgroups"
     ((MAN == MAN_DEFAULT)) || NAME+=$( ((MAN)) && echo "-man" || echo "-noman")
     ((SMP)) && NAME+="-smp"
     ((RELEASE)) && NAME+="-release"
@@ -2144,7 +2152,6 @@ CONFIG_INPUT_PCSPKR=y
 # CONFIG_INTEGRITY is not set
 # CONFIG_SYSTEM_TRUSTED_KEYRING is not set
 # CONFIG_KEYS is not set
-# CONFIG_CGROUPS is not set
 # CONFIG_KPROBES is not set
 # CONFIG_FTRACE is not set
 # CONFIG_BLK_DEV_IO_TRACE is not set
@@ -2203,6 +2210,14 @@ EOF
         # --smp: several cores (v86's cpu_cores with acpi: true; cpu_workers for Web Workers).
         # ACPI's MADT lists the cores and the I/O APIC, the MP table is the fallback; the HPET
         # and the TSC are the clocksources. One core still boots: the kernel uses what it finds.
+        # --cgroups: cgroup v2 with the memory controller (S01cgroups mounts it)
+        if ((CGROUPS)); then cat <<'EOF'
+# ── cgroups: memory controller ──
+CONFIG_CGROUPS=y
+CONFIG_MEMCG=y
+EOF
+        else echo '# CONFIG_CGROUPS is not set'
+        fi
         if ((SMP)); then cat <<'EOF'
 # ── SMP + ACPI ──
 CONFIG_SMP=y
@@ -2598,6 +2613,16 @@ EOF
 [ "$1" = start ] || exit 0
 mount -t 9p -o trans=virtio,version=9p2000.L,msize=131072 host9p /mnt/9p 2>/dev/null || true
 EOF
+    if ((CGROUPS)); then
+        putx "$OVL/etc/init.d/S01cgroups" <<'EOF'
+#!/bin/sh
+# --cgroups: cgroup v2 at /sys/fs/cgroup, the memory controller on for child groups
+#   mkdir /sys/fs/cgroup/g && echo 64M > /sys/fs/cgroup/g/memory.max && echo $$ > /sys/fs/cgroup/g/cgroup.procs
+[ "$1" = start ] || exit 0
+mountpoint -q /sys/fs/cgroup || mount -t cgroup2 none /sys/fs/cgroup
+echo +memory > /sys/fs/cgroup/cgroup.subtree_control
+EOF
+    fi
 
     # ALSA default device: v86's SB16 DMA buffer holds at most ~17800 frames, but most
     # programs (speaker-test's defaults, SDL...) ask for more and fail ("buffer to small").
@@ -4656,6 +4681,11 @@ verify_kernel() {
     else
         grep -qx 'CONFIG_SMP=y' "$kc" && warn "CONFIG_SMP=y without --smp"
     fi
+    if ((CGROUPS)); then
+        for s in CGROUPS MEMCG; do grep -qx "CONFIG_$s=y" "$kc" || die "--cgroups, but the kernel has no CONFIG_$s"; done
+    else
+        grep -qx 'CONFIG_CGROUPS=y' "$kc" && warn "CONFIG_CGROUPS=y without --cgroups"
+    fi
     msg "kernel config OK"
 }
 
@@ -4751,6 +4781,7 @@ verify_image() {
     ((GUI && ADIE)) || ! grep -qE '(^|/)usr/bin/adie$' <<<"$list" || { warn "image without Adie contains adie"; ok=0; }
     # the page's filesystem: {} (virtio-9p, tag host9p) is mounted at /mnt/9p by S50mount9p
     grep -qE '(^|/)etc/init\.d/S50mount9p$' <<<"$list" || { warn "image without the 9p mount (etc/init.d/S50mount9p)"; ok=0; }
+    ((!CGROUPS)) || grep -qE '(^|/)etc/init\.d/S01cgroups$' <<<"$list" || { warn "--cgroups image without etc/init.d/S01cgroups"; ok=0; }
     ((ok)) || die "the packed image is incomplete (see above)"
     UNPACKED_BYTES=$("$z" -dc "$img" | wc -c)
     mb=$(( UNPACKED_BYTES / 1048576 ))
