@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+    <meta name="viewport" content="width=device-width,minimum-scale=1.0,maximum-scale=1.0,user-scalable=no,interactive-widget=resizes-content"/>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+    <link rel="icon" type="image/png" href="/book/favicon-8114d1fc.png">
+    <title>Learn Code</title>
+    <!-- unkernel or v86: switchVM() for the book, ?vm= links (js/vm-select.js) -->
+    <script src="/js/vm-select.js" data-engine="unkernel" data-page="book"></script>
+
+    <link rel="stylesheet" href="/css/vm-unkernel.css" />
+
+    <!-- Xterm 6.0.0: the virtual machine's terminal -->
+    <link rel="stylesheet" href="/css/xterm.min.css" />
+    <script src="/js/xterm.min.js"></script>
+    <script src="/js/addon-unicode-graphemes.js"></script>
+    <script src="/js/addon-fit.js"></script>
+
+    <!-- "Make this site available offline" (the book asks for it through postMessage) -->
+    <script src="/js/offline.js"></script>
+
+    <!-- The virtual machine: unkernel (https://github.com/pithings/unkernel), Linux compiled to WebAssembly -->
+    <script type="module" src="/js/vm.js"></script>
+</head>
+<body>
+
+<div id="VM_container" style="display: none">
+    <div id="vm_top">
+        <div id="screen_box">
+            <div id="screen_container"><div id="terminal"></div></div>
+        </div>
+        <div id="vm_side">
+            <button id="startVM">Load Virtual Machine</button>
+            <div id="vm_loading" style="display: none">
+                <div id="vm_loading_text">Downloading…</div>
+                <progress id="vm_loading_bar" max="100" value="0"></progress>
+            </div>
+
+            <!-- buttons -->
+            <button id="fullscreen_button">Fullscreen</button>
+            <button id="debug_button">Debug: On</button>
+            <button id="ctrlc_button" title="Stop the running command (the same as Ctrl+C in the terminal)">Ctrl-C</button>
+            <button id="restart_button" title="Start the virtual machine afresh">Restart</button>
+
+            <button id="save_state" type="button">Save state</button>
+            <button id="load_state" type="button">Load state</button>
+            <input id="load_state_file" type="file" accept=".bin,.gz" hidden>
+            <span id="state_status"></span>
+
+            <button id="save_text" title="Save everything the terminal shows as a text file">Save terminal text</button>
+            <button id="switch_button" onclick="switchVM('v86')" title="Run the site's other virtual machine, V86 (an emulated PC, with a GUI mode)">Switch to V86</button>
+
+            <div id="p9" style="display: none">
+                <button id="add_file" title="Put files in /mnt/9p in the virtual machine">Add file to VM</button>
+                <input id="fileinput" type="file" multiple tabindex="-1" style="position: absolute; left: -9999px">
+                <br/>
+                <label for="downloadfile" style="color: black">Get file from emulator:</label>
+                <input id="downloadfile" list="p9_files" autocomplete="off" placeholder="a file in /mnt/9p, then Enter">
+                <datalist id="p9_files"></datalist>
+            </div>
+            <!-- end buttons -->
+
+            <div id="runtime_infos" style="display: none">
+                <br/>
+                State: <span id="info_state">-</span><br/>
+                Running: <span id="running_time">0s</span><br/>
+                Memory: <span id="info_memory">-</span><br/>
+                Disk read: <span id="info_disk_read">-</span><br/>
+                JIT: <span id="info_jit">-</span><br/>
+                <div id="info_network" style="display: none">
+                    <b>Network</b><br/>
+                    Bytes received: <span id="info_network_rx">0</span><br/>
+                    Bytes transmitted: <span id="info_network_tx">0</span><br/>
+                </div>
+                <span id="info_wisp"></span>
+                <b>Kernel log</b>
+                <pre id="kernel_log"></pre>
+            </div>
+        </div>
+    </div>
+</div>
+
+<iframe id="book" src="/book/chapter_0.html"></iframe>
+</body>
+</html>

@@ -1,7 +1,7 @@
 [
  {
   "url": "/",
-  "size": 31040
+  "size": 31497
  },
  {
   "url": "/elements.css",
@@ -13,35 +13,51 @@
  },
  {
   "url": "/index.html",
-  "size": 31040
+  "size": 31497
  },
  {
   "url": "/not_found.html",
   "size": 303
  },
  {
+  "url": "/unkernel.html",
+  "size": 4180
+ },
+ {
   "url": "/v86-fallback.wasm",
-  "size": 4646380
+  "size": 4646380,
+  "engine": "v86"
  },
  {
   "url": "/v86.wasm",
-  "size": 4615601
+  "size": 4615601,
+  "engine": "v86"
+ },
+ {
+  "url": "/vm-unkernel.html",
+  "size": 3938
  },
  {
   "url": "/vm.html",
-  "size": 31204
+  "size": 31659
  },
  {
   "url": "/bios/seabios.bin",
-  "size": 131072
+  "size": 131072,
+  "engine": "v86"
  },
  {
   "url": "/bios/vgabios.bin",
-  "size": 36352
+  "size": 36352,
+  "engine": "v86"
  },
  {
   "url": "/book/404.html",
-  "size": 20590
+  "size": 18112
+ },
+ {
+  "url": "/book/ace-2a3cd908.js",
+  "size": 371590
  },
  {
   "url": "/book/ayu-highlight-3fdfc3ac.css",
@@ -52,36 +68,48 @@
   "size": 30932
  },
  {
+  "url": "/book/bookjs-vibe.js",
+  "size": 44359
+ },
+ {
   "url": "/book/chapter_0.html",
-  "size": 35349
+  "size": 32871
  },
  {
   "url": "/book/chapter_1_0.html",
-  "size": 29328
+  "size": 26850
  },
  {
   "url": "/book/chapter_1_1.html",
-  "size": 27949
+  "size": 25471
  },
  {
   "url": "/book/chapter_1_2.html",
-  "size": 28060
+  "size": 25582
  },
  {
   "url": "/book/chapter_1_3.html",
-  "size": 28022
+  "size": 25544
  },
  {
   "url": "/book/chapter_1_4.html",
-  "size": 26894
+  "size": 24416
  },
  {
   "url": "/book/chapter_1_5.html",
-  "size": 26095
+  "size": 25067
+ },
+ {
+  "url": "/book/chapter_2_0.html",
+  "size": 20854
  },
  {
   "url": "/book/clipboard-1626706a.min.js",
   "size": 10754
+ },
+ {
+  "url": "/book/editor-16ca416c.js",
+  "size": 875
  },
  {
   "url": "/book/elasticlunr-ef4e11c1.min.js",
@@ -96,6 +124,10 @@
   "size": 1835
  },
  {
+  "url": "/book/gloss.html",
+  "size": 19911
+ },
+ {
   "url": "/book/highlight-493f70e1.css",
   "size": 1209
  },
@@ -105,39 +137,51 @@
  },
  {
   "url": "/book/index.html",
-  "size": 35349
+  "size": 32871
  },
  {
   "url": "/book/mark-09e88c2c.min.js",
   "size": 17320
  },
  {
-  "url": "/book/offline-link-d92d0854.js",
-  "size": 2682
+  "url": "/book/mode-rust-2c9d5c9a.js",
+  "size": 6935
  },
  {
   "url": "/book/print.html",
-  "size": 62926
+  "size": 61216
  },
  {
   "url": "/book/searcher-09f2665d.js",
   "size": 20294
  },
  {
-  "url": "/book/searchindex-e2572f25.js",
-  "size": 193287
+  "url": "/book/searchindex-af1e46e3.js",
+  "size": 195425
  },
  {
-  "url": "/book/toc-3c50e796.js",
-  "size": 20800
+  "url": "/book/theme-dawn-4493f9c8.js",
+  "size": 2554
+ },
+ {
+  "url": "/book/theme-tomorrow_night-9dbe62a9.js",
+  "size": 3144
+ },
+ {
+  "url": "/book/toc-6661b5dd.js",
+  "size": 20968
  },
  {
   "url": "/book/toc.html",
-  "size": 2826
+  "size": 3471
  },
  {
   "url": "/book/tomorrow-night-4c0ae647.css",
   "size": 1694
+ },
+ {
+  "url": "/book/css/bookcss-vibe.css",
+  "size": 8457
  },
  {
   "url": "/book/css/chrome-d279d366.css",
@@ -156,6 +200,50 @@
   "size": 10422
  },
  {
+  "url": "/book/fonts/CREDITS.txt",
+  "size": 3162
+ },
+ {
+  "url": "/book/fonts/OFL-atkinson-hyperlegible.txt",
+  "size": 4352
+ },
+ {
+  "url": "/book/fonts/OFL-inter.txt",
+  "size": 4377
+ },
+ {
+  "url": "/book/fonts/OFL-lexend.txt",
+  "size": 4436
+ },
+ {
+  "url": "/book/fonts/OFL-literata.txt",
+  "size": 4389
+ },
+ {
+  "url": "/book/fonts/OFL-lora.txt",
+  "size": 4423
+ },
+ {
+  "url": "/book/fonts/OFL-merriweather.txt",
+  "size": 4438
+ },
+ {
+  "url": "/book/fonts/OFL-roboto-mono.txt",
+  "size": 4395
+ },
+ {
+  "url": "/book/fonts/OFL-roboto.txt",
+  "size": 4394
+ },
+ {
+  "url": "/book/fonts/OFL-source-code-pro.txt",
+  "size": 4622
+ },
+ {
+  "url": "/book/fonts/OFL-source-serif-4.txt",
+  "size": 4400
+ },
+ {
   "url": "/book/fonts/OPEN-SANS-LICENSE.txt",
   "size": 11358
  },
@@ -164,8 +252,184 @@
   "size": 4528
  },
  {
+  "url": "/book/fonts/atkinson-hyperlegible-latin-400-italic.woff2",
+  "size": 18292
+ },
+ {
+  "url": "/book/fonts/atkinson-hyperlegible-latin-400-normal.woff2",
+  "size": 17208
+ },
+ {
+  "url": "/book/fonts/atkinson-hyperlegible-latin-700-italic.woff2",
+  "size": 18484
+ },
+ {
+  "url": "/book/fonts/atkinson-hyperlegible-latin-700-normal.woff2",
+  "size": 17524
+ },
+ {
+  "url": "/book/fonts/atkinson-hyperlegible-latin-ext-400-italic.woff2",
+  "size": 9796
+ },
+ {
+  "url": "/book/fonts/atkinson-hyperlegible-latin-ext-400-normal.woff2",
+  "size": 9384
+ },
+ {
+  "url": "/book/fonts/atkinson-hyperlegible-latin-ext-700-italic.woff2",
+  "size": 9920
+ },
+ {
+  "url": "/book/fonts/atkinson-hyperlegible-latin-ext-700-normal.woff2",
+  "size": 9372
+ },
+ {
   "url": "/book/fonts/fonts-9644e21d.css",
   "size": 3818
+ },
+ {
+  "url": "/book/fonts/inter-latin-400-italic.woff2",
+  "size": 25040
+ },
+ {
+  "url": "/book/fonts/inter-latin-400-normal.woff2",
+  "size": 23664
+ },
+ {
+  "url": "/book/fonts/inter-latin-700-italic.woff2",
+  "size": 25868
+ },
+ {
+  "url": "/book/fonts/inter-latin-700-normal.woff2",
+  "size": 24356
+ },
+ {
+  "url": "/book/fonts/inter-latin-ext-400-italic.woff2",
+  "size": 37592
+ },
+ {
+  "url": "/book/fonts/inter-latin-ext-400-normal.woff2",
+  "size": 35000
+ },
+ {
+  "url": "/book/fonts/inter-latin-ext-700-italic.woff2",
+  "size": 39068
+ },
+ {
+  "url": "/book/fonts/inter-latin-ext-700-normal.woff2",
+  "size": 36244
+ },
+ {
+  "url": "/book/fonts/lexend-latin-400-normal.woff2",
+  "size": 14476
+ },
+ {
+  "url": "/book/fonts/lexend-latin-700-normal.woff2",
+  "size": 14808
+ },
+ {
+  "url": "/book/fonts/lexend-latin-ext-400-normal.woff2",
+  "size": 13144
+ },
+ {
+  "url": "/book/fonts/lexend-latin-ext-700-normal.woff2",
+  "size": 13708
+ },
+ {
+  "url": "/book/fonts/literata-latin-400-italic.woff2",
+  "size": 21148
+ },
+ {
+  "url": "/book/fonts/literata-latin-400-normal.woff2",
+  "size": 20420
+ },
+ {
+  "url": "/book/fonts/literata-latin-700-italic.woff2",
+  "size": 22900
+ },
+ {
+  "url": "/book/fonts/literata-latin-700-normal.woff2",
+  "size": 22004
+ },
+ {
+  "url": "/book/fonts/literata-latin-ext-400-italic.woff2",
+  "size": 17576
+ },
+ {
+  "url": "/book/fonts/literata-latin-ext-400-normal.woff2",
+  "size": 17616
+ },
+ {
+  "url": "/book/fonts/literata-latin-ext-700-italic.woff2",
+  "size": 19184
+ },
+ {
+  "url": "/book/fonts/literata-latin-ext-700-normal.woff2",
+  "size": 19080
+ },
+ {
+  "url": "/book/fonts/lora-latin-400-italic.woff2",
+  "size": 22756
+ },
+ {
+  "url": "/book/fonts/lora-latin-400-normal.woff2",
+  "size": 21148
+ },
+ {
+  "url": "/book/fonts/lora-latin-700-italic.woff2",
+  "size": 22256
+ },
+ {
+  "url": "/book/fonts/lora-latin-700-normal.woff2",
+  "size": 21044
+ },
+ {
+  "url": "/book/fonts/lora-latin-ext-400-italic.woff2",
+  "size": 12460
+ },
+ {
+  "url": "/book/fonts/lora-latin-ext-400-normal.woff2",
+  "size": 12016
+ },
+ {
+  "url": "/book/fonts/lora-latin-ext-700-italic.woff2",
+  "size": 12260
+ },
+ {
+  "url": "/book/fonts/lora-latin-ext-700-normal.woff2",
+  "size": 11968
+ },
+ {
+  "url": "/book/fonts/merriweather-latin-400-italic.woff2",
+  "size": 51836
+ },
+ {
+  "url": "/book/fonts/merriweather-latin-400-normal.woff2",
+  "size": 49168
+ },
+ {
+  "url": "/book/fonts/merriweather-latin-700-italic.woff2",
+  "size": 51308
+ },
+ {
+  "url": "/book/fonts/merriweather-latin-700-normal.woff2",
+  "size": 48660
+ },
+ {
+  "url": "/book/fonts/merriweather-latin-ext-400-italic.woff2",
+  "size": 44924
+ },
+ {
+  "url": "/book/fonts/merriweather-latin-ext-400-normal.woff2",
+  "size": 42952
+ },
+ {
+  "url": "/book/fonts/merriweather-latin-ext-700-italic.woff2",
+  "size": 44944
+ },
+ {
+  "url": "/book/fonts/merriweather-latin-ext-700-normal.woff2",
+  "size": 42880
  },
  {
   "url": "/book/fonts/open-sans-v17-all-charsets-300-7736aa35.woff2",
@@ -208,20 +472,151 @@
   "size": 43236
  },
  {
+  "url": "/book/fonts/roboto-latin-400-italic.woff2",
+  "size": 23672
+ },
+ {
+  "url": "/book/fonts/roboto-latin-400-normal.woff2",
+  "size": 21884
+ },
+ {
+  "url": "/book/fonts/roboto-latin-700-italic.woff2",
+  "size": 23988
+ },
+ {
+  "url": "/book/fonts/roboto-latin-700-normal.woff2",
+  "size": 22240
+ },
+ {
+  "url": "/book/fonts/roboto-latin-ext-400-italic.woff2",
+  "size": 16068
+ },
+ {
+  "url": "/book/fonts/roboto-latin-ext-400-normal.woff2",
+  "size": 15040
+ },
+ {
+  "url": "/book/fonts/roboto-latin-ext-700-italic.woff2",
+  "size": 16384
+ },
+ {
+  "url": "/book/fonts/roboto-latin-ext-700-normal.woff2",
+  "size": 15196
+ },
+ {
+  "url": "/book/fonts/roboto-mono-latin-400-italic.woff2",
+  "size": 13928
+ },
+ {
+  "url": "/book/fonts/roboto-mono-latin-400-normal.woff2",
+  "size": 12680
+ },
+ {
+  "url": "/book/fonts/roboto-mono-latin-700-italic.woff2",
+  "size": 13960
+ },
+ {
+  "url": "/book/fonts/roboto-mono-latin-700-normal.woff2",
+  "size": 12696
+ },
+ {
+  "url": "/book/fonts/roboto-mono-latin-ext-400-italic.woff2",
+  "size": 10304
+ },
+ {
+  "url": "/book/fonts/roboto-mono-latin-ext-400-normal.woff2",
+  "size": 9592
+ },
+ {
+  "url": "/book/fonts/roboto-mono-latin-ext-700-italic.woff2",
+  "size": 10272
+ },
+ {
+  "url": "/book/fonts/roboto-mono-latin-ext-700-normal.woff2",
+  "size": 9572
+ },
+ {
+  "url": "/book/fonts/source-code-pro-latin-400-italic.woff2",
+  "size": 12012
+ },
+ {
+  "url": "/book/fonts/source-code-pro-latin-400-normal.woff2",
+  "size": 11656
+ },
+ {
+  "url": "/book/fonts/source-code-pro-latin-700-italic.woff2",
+  "size": 12076
+ },
+ {
+  "url": "/book/fonts/source-code-pro-latin-700-normal.woff2",
+  "size": 11540
+ },
+ {
+  "url": "/book/fonts/source-code-pro-latin-ext-400-italic.woff2",
+  "size": 18256
+ },
+ {
+  "url": "/book/fonts/source-code-pro-latin-ext-400-normal.woff2",
+  "size": 17748
+ },
+ {
+  "url": "/book/fonts/source-code-pro-latin-ext-700-italic.woff2",
+  "size": 18380
+ },
+ {
+  "url": "/book/fonts/source-code-pro-latin-ext-700-normal.woff2",
+  "size": 17644
+ },
+ {
   "url": "/book/fonts/source-code-pro-v11-all-charsets-500-2bdd9410.woff2",
   "size": 59140
  },
  {
-  "url": "/book/images/screen01.png",
-  "size": 30984
+  "url": "/book/fonts/source-serif-4-latin-400-italic.woff2",
+  "size": 20092
+ },
+ {
+  "url": "/book/fonts/source-serif-4-latin-400-normal.woff2",
+  "size": 20088
+ },
+ {
+  "url": "/book/fonts/source-serif-4-latin-700-italic.woff2",
+  "size": 21484
+ },
+ {
+  "url": "/book/fonts/source-serif-4-latin-700-normal.woff2",
+  "size": 21716
+ },
+ {
+  "url": "/book/fonts/source-serif-4-latin-ext-400-italic.woff2",
+  "size": 18452
+ },
+ {
+  "url": "/book/fonts/source-serif-4-latin-ext-400-normal.woff2",
+  "size": 17844
+ },
+ {
+  "url": "/book/fonts/source-serif-4-latin-ext-700-italic.woff2",
+  "size": 19156
+ },
+ {
+  "url": "/book/fonts/source-serif-4-latin-ext-700-normal.woff2",
+  "size": 18468
  },
  {
   "url": "/css/v86.css",
-  "size": 8408
+  "size": 8408,
+  "engine": "v86"
+ },
+ {
+  "url": "/css/vm-unkernel.css",
+  "size": 2674,
+  "engine": "unkernel"
  },
  {
   "url": "/css/vm.css",
-  "size": 1705
+  "size": 1705,
+  "engine": "v86"
  },
  {
   "url": "/css/xterm.min.css",
@@ -237,43 +632,128 @@
  },
  {
   "url": "/js/libv86.js",
-  "size": 477440
+  "size": 477440,
+  "engine": "v86"
  },
  {
   "url": "/js/offline.js",
-  "size": 5705
+  "size": 6032
  },
  {
   "url": "/js/v86-grapheme-terminal.js",
-  "size": 1486
+  "size": 1486,
+  "engine": "v86"
+ },
+ {
+  "url": "/js/vm-select.js",
+  "size": 6307
+ },
+ {
+  "url": "/js/vm.js",
+  "size": 24211,
+  "engine": "unkernel"
  },
  {
   "url": "/js/xterm.min.js",
   "size": 488903
  },
  {
+  "url": "/js/unkernel/LICENSE",
+  "size": 18002,
+  "engine": "unkernel"
+ },
+ {
+  "url": "/js/unkernel/LICENSE-MIT",
+  "size": 1083,
+  "engine": "unkernel"
+ },
+ {
+  "url": "/js/unkernel/THIRD-PARTY.md",
+  "size": 7117,
+  "engine": "unkernel"
+ },
+ {
+  "url": "/js/unkernel/VERSION.txt",
+  "size": 74,
+  "engine": "unkernel"
+ },
+ {
+  "url": "/js/unkernel/unkernel.wasm",
+  "size": 12692003,
+  "engine": "unkernel"
+ },
+ {
+  "url": "/js/unkernel/web.mjs",
+  "size": 681149,
+  "engine": "unkernel"
+ },
+ {
+  "url": "/js/unkernel/_chunks/client.mjs",
+  "size": 179350,
+  "engine": "unkernel"
+ },
+ {
+  "url": "/js/unkernel/_chunks/core.mjs",
+  "size": 1067983,
+  "engine": "unkernel"
+ },
+ {
   "url": "/images/v86-max-env-release-bzImage",
-  "mode": "gui",
-  "size": 4669952
+  "engine": "v86",
+  "size": 4669952,
+  "mode": "gui"
  },
  {
   "url": "/images/v86-max-env-release-rootfs.cpio.zst",
-  "mode": "gui",
-  "size": 80171113
+  "engine": "v86",
+  "size": 80823067,
+  "mode": "gui"
  },
  {
   "url": "/images/v86-nogui-bzImage",
-  "mode": "nogui",
-  "size": 4039168
+  "engine": "v86",
+  "size": 4039168,
+  "mode": "nogui"
  },
  {
   "url": "/images/v86-nogui-rootfs.cpio.zst",
-  "mode": "nogui",
-  "size": 48058655
+  "engine": "v86",
+  "size": 48058655,
+  "mode": "nogui"
  },
  {
-  "url": "/images/v86-max-env-release-state.zst",
-  "mode": "gui",
-  "size": 98663518
+  "url": "/images/learncode.parts.json",
+  "engine": "unkernel",
+  "size": 537
+ },
+ {
+  "url": "/images/learncode.erofs.000",
+  "engine": "unkernel",
+  "size": 25165824
+ },
+ {
+  "url": "/images/learncode.erofs.001",
+  "engine": "unkernel",
+  "size": 25165824
+ },
+ {
+  "url": "/images/learncode.erofs.002",
+  "engine": "unkernel",
+  "size": 25165824
+ },
+ {
+  "url": "/images/learncode.erofs.003",
+  "engine": "unkernel",
+  "size": 25165824
+ },
+ {
+  "url": "/images/learncode.erofs.004",
+  "engine": "unkernel",
+  "size": 25165824
+ },
+ {
+  "url": "/images/learncode.erofs.005",
+  "engine": "unkernel",
+  "size": 12640256
  }
 ]

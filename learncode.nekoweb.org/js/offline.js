@@ -63,10 +63,13 @@
             }
             if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
 
-            // Disk images: only the mode the user has chosen (the "slow" cookie set by index.html)
+            // The book and the pages, and what the chosen virtual machine needs (js/vm-select.js: the "vm"
+            // cookie, V86 unless it says unkernel; for V86 also its mode, the "slow" cookie set by index.html)
+            const engine = /(?:^|; )vm=unkernel(?:;|$)/.test(document.cookie) ? "unkernel" : "v86";
             const mode = /(?:^|; )slow=true(?:;|$)/.test(document.cookie) ? "gui" : "nogui";
+            const wanted = f => (!f.engine || f.engine === engine) && (!f.mode || f.mode === mode);
             const all = await (await fetch(LIST, { cache: "no-store" })).json();
-            const files = all.filter(f => !f.mode || f.mode === mode);
+            const files = all.filter(wanted);
             state.total = files.reduce((sum, f) => sum + f.size, 0);
 
             for (const f of files) {
@@ -81,9 +84,9 @@
                     state.failed.push(f.url);
                 }
             }
-            // Drop saved disk images of the other mode (other images, like vm.html's, stay)
+            // Drop the saved disk images of the other engine and mode (images saved on use stay otherwise)
             for (const f of all) {
-                if (f.mode && f.mode !== mode) await cache.delete(f.url);
+                if (f.url.startsWith("/images/") && !wanted(f)) await cache.delete(f.url);
             }
             await cache.put(RESULT, new Response(JSON.stringify({ failed: state.failed })));
             state.state = "done";

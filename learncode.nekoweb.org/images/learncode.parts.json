@@ -1,0 +1,30 @@
+{
+ "size": 138469376,
+ "sha256": "115f1dcae6c16b97dfcaed29d0baa98aa1453c4373408bac9ffd84adb4bf3070",
+ "parts": [
+  {
+   "url": "/images/learncode.erofs.000",
+   "size": 25165824
+  },
+  {
+   "url": "/images/learncode.erofs.001",
+   "size": 25165824
+  },
+  {
+   "url": "/images/learncode.erofs.002",
+   "size": 25165824
+  },
+  {
+   "url": "/images/learncode.erofs.003",
+   "size": 25165824
+  },
+  {
+   "url": "/images/learncode.erofs.004",
+   "size": 25165824
+  },
+  {
+   "url": "/images/learncode.erofs.005",
+   "size": 12640256
+  }
+ ]
+}

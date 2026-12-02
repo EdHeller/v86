@@ -6,6 +6,8 @@
 	<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 	<link rel="icon" type="image/png" href="/book/favicon-8114d1fc.png">
     <title>86x Emulator</title>
+    <!-- unkernel or v86: switchVM() for the book, ?vm= links (js/vm-select.js) -->
+    <script src="/js/vm-select.js" data-engine="v86" data-page="book"></script>
 </head>
 <body>
     <!-- Styling and scripts -->
@@ -222,6 +224,9 @@ function showLoadError(problem)
         text.append(" ", a);
     }
 }
+
+// vm-select.js asks before switchVM() throws a loaded machine away
+window.vmIsLoaded = function() { return !!window.emulator; };
 
 //very large function.
 async function startVM(button1)
@@ -671,6 +676,8 @@ function showTerminal(show)
 <button id="load_state" type="button">Load state</button>
 <input id="load_state_file" type="file" accept=".bin,.gz,.zst" hidden>
 <span id="state_status"></span>
+
+<button onclick="switchVM('unkernel')" title="Run the site's other virtual machine, unkernel (Linux compiled to WebAssembly)">Switch to unkernel</button>
 
 <button onclick="screenshot()">Screen shot</button>
 
