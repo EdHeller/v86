@@ -1,0 +1,572 @@
+<!DOCTYPE HTML>
+<html lang="en" class="ayu sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Programming</title>
+        <meta name="robots" content="noindex">
+
+
+        <!-- Custom HTML head -->
+        <link rel="stylesheet" href="css/bookcss-vibe.css">
+        <script src="bookjs-vibe.js" data-root="" data-run="off"></script>
+
+        <meta name="description" content="A book about programming.">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="favicon-de23e50b.svg">
+        <link rel="shortcut icon" href="favicon-8114d1fc.png">
+        <link rel="stylesheet" href="css/variables-8adf115d.css">
+        <link rel="stylesheet" href="css/general-e96d0476.css">
+        <link rel="stylesheet" href="css/chrome-d279d366.css">
+        <link rel="stylesheet" href="css/print-9e4910d8.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="fonts/fonts-9644e21d.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "";
+            const default_light_theme = "ayu";
+            const default_dark_theme = "ayu";
+            window.path_to_searchindex_js = "searchindex-af1e46e3.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="toc-6661b5dd.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('ayu')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">Programming</h1>
+
+                    <div class="right-buttons">
+                        <a href="print.html" title="Print this book" aria-label="Print this book">
+                            <span class=fa-svg id="print-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M128 0C92.7 0 64 28.7 64 64v96h64V64H354.7L384 93.3V160h64V93.3c0-17-6.7-33.3-18.7-45.3L400 18.7C388 6.7 371.7 0 354.7 0H128zM384 352v32 64H128V384 368 352H384zm64 32h32c17.7 0 32-14.3 32-32V256c0-35.3-28.7-64-64-64H64c-35.3 0-64 28.7-64 64v96c0 17.7 14.3 32 32 32H64v64c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V384zm-16-88c-13.3 0-24-10.7-24-24s10.7-24 24-24s24 10.7 24 24s-10.7 24-24 24z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="forward"><a class="header" href="#forward">Forward</a></h1>
+<h4>"If you wish to make an apple pie from scratch, you must first invent the universe." - Carl Sagan, Cosmos (1980) </h4>
+
+<h2 id="who-is-this-for"><a class="header" href="#who-is-this-for">Who is this for?</a></h2>
+<p>Who is this for?</p>
+<p>Myself. Not just in case of brain damage but if I need to try and explain what I do.
+This is the long version. Have 3+ hours avaliable and snacks.</p>
+<p>Hopefully it might also help people with an intrest in programming learn a little more about it.
+It is written specifically for english speeaking people. I will try and drop the contractions and make it easier to translate.</p>
+<p>There are far better tutorials out there. Use google and your favorite video watching service and search up coding instructions for beginners
+I will be borrowing from some of my favorite tutorials.</p>
+<p>This thankfully is a book. You can read it at your own pace. Stop and come back to things after eating or resting.
+The important thing is not to refresh the page and to save your work (read the chapter on saving).</p>
+<p>The idea is you can not just read it, but do it too. Follow along, take some notes, do all those different types of learning
+(aside from video learning… sorry those exist and are often better than I could make.)</p>
+<h2 id="intro"><a class="header" href="#intro">Intro</a></h2>
+<p>Things will start off slow in this tutorial. We will cover getting your virtual machine setup.</p>
+<p>This site includes a virtual machine, it uses javascript and WebAssembly to give you a pretend Pentium III system.</p>
+<p><noscript>You have got Javascript disabled so the VM will <b>NOT</b> be loaded.</noscript></p>
+<p>Unfortunately the virtual machine is <b>SLOW</b>.
+On a weak system, like a school Chromebook, or Raspberry Pi, or Phone I recommend using the default “No GUI” mode. It is a text only VGA mode.
+You can also test things locally as long as you are comforatable opening a terminal and installing needed programs like bash.</p>
+<p>The internet can be a fickle thing. If you are going to travel somewhere, taking a flight or going to a place without internet.
+Click this link to download the whole site into your browser’s cache. It is roughly 140MB (at most) most devices will be fine with that.
+Once you finish the course you can clear this site’s saved data and cache to reclaim all that space.
+The downloaded book will also remember if you used GUI mode or not. Be sure to use the mode you want to use offline or save it twice.</p>
+<p><a href="#" class="offline-link">Make this site available offline</a>
+<span class="offline-status"></span></p>
+<h2 id="using-the-included-virtual-machine"><a class="header" href="#using-the-included-virtual-machine">Using the included virtual machine</a></h2>
+<p>The  <a href="#" onclick="try { if (typeof parent.toggleShow === &#39;function&#39;) parent.toggleShow(); } catch (e) {} return false;"><span class="fa-svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 86.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l192 192c12.5 12.5 12.5 32.8 0 45.3l-192 192c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 41.4 86.6zM288 416H576c17.7 0 32 14.3 32 32s-14.3 32-32 32H288c-17.7 0-32-14.3-32-32s14.3-32 32-32z"/></svg></span></a>  symbol opens (and closes) the virtual machine pannel. Click the “Load Virtual Machine” button to start it up.
+Success and speed will depend on your browser and your system, and how quickly your internet loads the 50MB compressed Linux image.</p>
+<p>The virtual machine in use is V86 (https://copy.sh/v86/)</p>
+<p>This site does not use any sort of profiling, it tries to provide safe defaults for simple systems.</p>
+<p>If you know your system rocks click this.<br />
+<a href="/?slow=true" target="_top">Switch to GUI mode</a></p>
+<p>This is the safe default. If you tried the other and it was too slow click this to go back.<br />
+<a href="/?slow=false" target="_top">Switch to no-GUI mode (faster)</a></p>
+<p>You can change the keyboard language with <code>sudo loadkeys de</code> and the default password of guest.
+~19 languages have various levels of support. Japanese and Korean are excluded.</p>
+<p>If the beeper bothers you, you can use <code>beep off</code></p>
+<blockquote class="blockquote-tag blockquote-tag-caution">
+<p class="blockquote-tag-title"><svg viewbox="0 0 16 16" width="18" height="18"><path d="M4.47.22A.749.749 0 0 1 5 0h6c.199 0 .389.079.53.22l4.25 4.25c.141.14.22.331.22.53v6a.749.749 0 0 1-.22.53l-4.25 4.25A.749.749 0 0 1 11 16H5a.749.749 0 0 1-.53-.22L.22 11.53A.749.749 0 0 1 0 11V5c0-.199.079-.389.22-.53Zm.84 1.28L1.5 5.31v5.38l3.81 3.81h5.38l3.81-3.81V5.31L10.69 1.5ZM8 4a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0v-3.5A.75.75 0 0 1 8 4Zm0 8a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"></path></svg>Caution</p>
+<p>If you refresh the page the virtual machine is reset. Any changes you do, you will have to re-apply.
+<b>This means all your files and settings will be erased!</b></p>
+</blockquote>
+<h2 id="setting-up"><a class="header" href="#setting-up">Setting up</a></h2>
+<p>If you have got the Virtual Machine from this website up and running you are all good to go.
+If you have a smaller screen consider opening the book and virtual machine in different tabs. The site will remember your choice on slow graphical mode or not.<br />
+<a href="/vm.html" target="_blank" rel="noopener noreferrer">The virtual machine</a><br />
+<a href="/book/chapter_0.html" target="_blank" rel="noopener noreferrer">The book</a></p>
+<p>If the in browser virtual machine did not load<sup class="footnote-reference" id="fr-bug-1"><a href="#footnote-bug">1</a></sup> or you want to run locally first know your operating system.</p>
+<p>The common options are
+Linux <span class="fa-svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M220.8 123.3c1 .5 1.8 1.7 3 1.7 1.1 0 2.8-.4 2.9-1.5.2-1.4-1.9-2.3-3.2-2.9-1.7-.7-3.9-1-5.5-.1-.4.2-.8.7-.6 1.1.3 1.3 2.3 1.1 3.4 1.7zm-21.9 1.7c1.2 0 2-1.2 3-1.7 1.1-.6 3.1-.4 3.5-1.6.2-.4-.2-.9-.6-1.1-1.6-.9-3.8-.6-5.5.1-1.3.6-3.4 1.5-3.2 2.9.1 1 1.8 1.5 2.8 1.4zM420 403.8c-3.6-4-5.3-11.6-7.2-19.7-1.8-8.1-3.9-16.8-10.5-22.4-1.3-1.1-2.6-2.1-4-2.9-1.3-.8-2.7-1.5-4.1-2 9.2-27.3 5.6-54.5-3.7-79.1-11.4-30.1-31.3-56.4-46.5-74.4-17.1-21.5-33.7-41.9-33.4-72C311.1 85.4 315.7.1 234.8 0 132.4-.2 158 103.4 156.9 135.2c-1.7 23.4-6.4 41.8-22.5 64.7-18.9 22.5-45.5 58.8-58.1 96.7-6 17.9-8.8 36.1-6.2 53.3-6.5 5.8-11.4 14.7-16.6 20.2-4.2 4.3-10.3 5.9-17 8.3s-14 6-18.5 14.5c-2.1 3.9-2.8 8.1-2.8 12.4 0 3.9.6 7.9 1.2 11.8 1.2 8.1 2.5 15.7.8 20.8-5.2 14.4-5.9 24.4-2.2 31.7 3.8 7.3 11.4 10.5 20.1 12.3 17.3 3.6 40.8 2.7 59.3 12.5 19.8 10.4 39.9 14.1 55.9 10.4 11.6-2.6 21.1-9.6 25.9-20.2 12.5-.1 26.3-5.4 48.3-6.6 14.9-1.2 33.6 5.3 55.1 4.1.6 2.3 1.4 4.6 2.5 6.7v.1c8.3 16.7 23.8 24.3 40.3 23 16.6-1.3 34.1-11 48.3-27.9 13.6-16.4 36-23.2 50.9-32.2 7.4-4.5 13.4-10.1 13.9-18.3.4-8.2-4.4-17.3-15.5-29.7zM223.7 87.3c9.8-22.2 34.2-21.8 44-.4 6.5 14.2 3.6 30.9-4.3 40.4-1.6-.8-5.9-2.6-12.6-4.9 1.1-1.2 3.1-2.7 3.9-4.6 4.8-11.8-.2-27-9.1-27.3-7.3-.5-13.9 10.8-11.8 23-4.1-2-9.4-3.5-13-4.4-1-6.9-.3-14.6 2.9-21.8zM183 75.8c10.1 0 20.8 14.2 19.1 33.5-3.5 1-7.1 2.5-10.2 4.6 1.2-8.9-3.3-20.1-9.6-19.6-8.4.7-9.8 21.2-1.8 28.1 1 .8 1.9-.2-5.9 5.5-15.6-14.6-10.5-52.1 8.4-52.1zm-13.6 60.7c6.2-4.6 13.6-10 14.1-10.5 4.7-4.4 13.5-14.2 27.9-14.2 7.1 0 15.6 2.3 25.9 8.9 6.3 4.1 11.3 4.4 22.6 9.3 8.4 3.5 13.7 9.7 10.5 18.2-2.6 7.1-11 14.4-22.7 18.1-11.1 3.6-19.8 16-38.2 14.9-3.9-.2-7-1-9.6-2.1-8-3.5-12.2-10.4-20-15-8.6-4.8-13.2-10.4-14.7-15.3-1.4-4.9 0-9 4.2-12.3zm3.3 334c-2.7 35.1-43.9 34.4-75.3 18-29.9-15.8-68.6-6.5-76.5-21.9-2.4-4.7-2.4-12.7 2.6-26.4v-.2c2.4-7.6.6-16-.6-23.9-1.2-7.8-1.8-15 .9-20 3.5-6.7 8.5-9.1 14.8-11.3 10.3-3.7 11.8-3.4 19.6-9.9 5.5-5.7 9.5-12.9 14.3-18 5.1-5.5 10-8.1 17.7-6.9 8.1 1.2 15.1 6.8 21.9 16l19.6 35.6c9.5 19.9 43.1 48.4 41 68.9zm-1.4-25.9c-4.1-6.6-9.6-13.6-14.4-19.6 7.1 0 14.2-2.2 16.7-8.9 2.3-6.2 0-14.9-7.4-24.9-13.5-18.2-38.3-32.5-38.3-32.5-13.5-8.4-21.1-18.7-24.6-29.9s-3-23.3-.3-35.2c5.2-22.9 18.6-45.2 27.2-59.2 2.3-1.7.8 3.2-8.7 20.8-8.5 16.1-24.4 53.3-2.6 82.4.6-20.7 5.5-41.8 13.8-61.5 12-27.4 37.3-74.9 39.3-112.7 1.1.8 4.6 3.2 6.2 4.1 4.6 2.7 8.1 6.7 12.6 10.3 12.4 10 28.5 9.2 42.4 1.2 6.2-3.5 11.2-7.5 15.9-9 9.9-3.1 17.8-8.6 22.3-15 7.7 30.4 25.7 74.3 37.2 95.7 6.1 11.4 18.3 35.5 23.6 64.6 3.3-.1 7 .4 10.9 1.4 13.8-35.7-11.7-74.2-23.3-84.9-4.7-4.6-4.9-6.6-2.6-6.5 12.6 11.2 29.2 33.7 35.2 59 2.8 11.6 3.3 23.7.4 35.7 16.4 6.8 35.9 17.9 30.7 34.8-2.2-.1-3.2 0-4.2 0 3.2-10.1-3.9-17.6-22.8-26.1-19.6-8.6-36-8.6-38.3 12.5-12.1 4.2-18.3 14.7-21.4 27.3-2.8 11.2-3.6 24.7-4.4 39.9-.5 7.7-3.6 18-6.8 29-32.1 22.9-76.7 32.9-114.3 7.2zm257.4-11.5c-.9 16.8-41.2 19.9-63.2 46.5-13.2 15.7-29.4 24.4-43.6 25.5s-26.5-4.8-33.7-19.3c-4.7-11.1-2.4-23.1 1.1-36.3 3.7-14.2 9.2-28.8 9.9-40.6.8-15.2 1.7-28.5 4.2-38.7 2.6-10.3 6.6-17.2 13.7-21.1.3-.2.7-.3 1-.5.8 13.2 7.3 26.6 18.8 29.5 12.6 3.3 30.7-7.5 38.4-16.3 9-.3 15.7-.9 22.6 5.1 9.9 8.5 7.1 30.3 17.1 41.6 10.6 11.6 14 19.5 13.7 24.6zM173.3 148.7c2 1.9 4.7 4.5 8 7.1 6.6 5.2 15.8 10.6 27.3 10.6 11.6 0 22.5-5.9 31.8-10.8 4.9-2.6 10.9-7 14.8-10.4s5.9-6.3 3.1-6.6-2.6 2.6-6 5.1c-4.4 3.2-9.7 7.4-13.9 9.8-7.4 4.2-19.5 10.2-29.9 10.2s-18.7-4.8-24.9-9.7c-3.1-2.5-5.7-5-7.7-6.9-1.5-1.4-1.9-4.6-4.3-4.9-1.4-.1-1.8 3.7 1.7 6.5z"/></svg></span>, Mac <span class="fa-svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M318.7 268.7c-.2-36.7 16.4-64.4 50-84.8-18.8-26.9-47.2-41.7-84.7-44.6-35.5-2.8-74.3 20.7-88.5 20.7-15 0-49.4-19.7-76.4-19.7C63.3 141.2 4 184.8 4 273.5q0 39.3 14.4 81.2c12.8 36.7 59 126.7 107.2 125.2 25.2-.6 43-17.9 75.8-17.9 31.8 0 48.3 17.9 76.4 17.9 48.6-.7 90.4-82.5 102.6-119.3-65.2-30.7-61.7-90-61.7-91.9zm-56.6-164.2c27.3-32.4 24.8-61.9 24-72.5-24.1 1.4-52 16.4-67.9 34.9-17.5 19.8-27.8 44.3-25.6 71.9 26.1 2 49.9-11.4 69.5-34.3z"/></svg></span>, Windows <span class="fa-svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 93.7l183.6-25.3v177.4H0V93.7zm0 324.6l183.6 25.3V268.4H0v149.9zm203.8 28L448 480V268.4H203.8v177.9zm0-380.6v180.1H448V32L203.8 65.7z"/></svg></span></p>
+<p>If you have Linux or Mac you should have most of what you need already. Mac users might want to install iterm 2.
+If you have windows, install WSL2 (windows subsystem for Linux) and then I’d recommend getting the Ubuntu image.
+(It currently seems to have the best reliatablity in 2026)</p>
+<p>Then open your terminal and run <code>wsl</code> to enter your Linux virtual machine locally.</p>
+<h2 id="taking-from-the-best"><a class="header" href="#taking-from-the-best">Taking from the best</a></h2>
+<p>I will be paraphasing Dave Eddie’s course on Bash scripting ( https://course.ysap.sh/ ). It is optional watching. If you get stuck with anything here maybe look over there.</p>
+<h2 id="what-to-look-forward-to"><a class="header" href="#what-to-look-forward-to">What to look forward to</a></h2>
+<p>In the future lessons we will test out system and bash commands. Our first major goal is to do a complete bash course. Then eventually learn about the C compiler, eventually working towards some cool C++ programs! Lastly we will add some references to popular media of the last three decades to keep this tutorial intresting.</p>
+<hr>
+<ol class="footnote-definition">
+<li id="footnote-bug">
+<p><span class="fa-svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M256 0c53 0 96 43 96 96v3.6c0 15.7-12.7 28.4-28.4 28.4H188.4c-15.7 0-28.4-12.7-28.4-28.4V96c0-53 43-96 96-96zM41.4 105.4c12.5-12.5 32.8-12.5 45.3 0l64 64c.7 .7 1.3 1.4 1.9 2.1c14.2-7.3 30.4-11.4 47.5-11.4H312c17.1 0 33.2 4.1 47.5 11.4c.6-.7 1.2-1.4 1.9-2.1l64-64c12.5-12.5 32.8-12.5 45.3 0s12.5 32.8 0 45.3l-64 64c-.7 .7-1.4 1.3-2.1 1.9c6.2 12 10.1 25.3 11.1 39.5H480c17.7 0 32 14.3 32 32s-14.3 32-32 32H416c0 24.6-5.5 47.8-15.4 68.6c2.2 1.3 4.2 2.9 6 4.8l64 64c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0l-63.1-63.1c-24.5 21.8-55.8 36.2-90.3 39.6V240c0-8.8-7.2-16-16-16s-16 7.2-16 16V479.2c-34.5-3.4-65.8-17.8-90.3-39.6L86.6 502.6c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3l64-64c1.9-1.9 3.9-3.4 6-4.8C101.5 367.8 96 344.6 96 320H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H96.3c1.1-14.1 5-27.5 11.1-39.5c-.7-.6-1.4-1.2-2.1-1.9l-64-64c-12.5-12.5-12.5-32.8 0-45.3z"/></svg></span> If you encounter a bug let me know. Not this cute icon of a bug, he is friendly. <a href="#fr-bug-1">↩</a></p>
+</li>
+</ol>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="terminal-and-file-browsers"><a class="header" href="#terminal-and-file-browsers">Terminal and File Browsers</a></h1>
+<h2 id="welcome-back"><a class="header" href="#welcome-back">Welcome back.</a></h2>
+<p>Last time we introduced who this book is for, we setup the virtual machine.
+Today we’ll cover what BASH is. Where BASH is. <del>Who BASH is</del>.</p>
+<dl>
+<dt id="bash-sometimes-shown-as-bash"><a class="header" href="#bash-sometimes-shown-as-bash">BASH (sometimes shown as Bash)</a></dt>
+<dd>Bourne Again SHell</dd>
+</dl>
+<p>Open up your terminal ( This button for web users <a href="#" onclick="try { if (typeof parent.toggleShow === &#39;function&#39;) parent.toggleShow(); } catch (e) {} return false;"><span class="fa-svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 86.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l192 192c12.5 12.5 12.5 32.8 0 45.3l-192 192c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 41.4 86.6zM288 416H576c17.7 0 32 14.3 32 32s-14.3 32-32 32H288c-17.7 0-32-14.3-32-32s14.3-32 32-32z"/></svg></span></a> ).
+Load the virtual machine.
+When the virtual machine is ready it will look like this:
+<span class="fa-svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M438.6 278.6c12.5-12.5 12.5-32.8 0-45.3l-160-160c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3L338.8 224 32 224c-17.7 0-32 14.3-32 32s14.3 32 32 32l306.7 0L233.4 393.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0l160-160z"/></svg></span> <label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="images/screen01.png" alt="Terminal Screenshot"><span class="img-wrapper"><img src="images/screen01.png" alt="Terminal Screenshot"></span></label></p>
+<p>If you are using the graphics mode you can also click the dark blue area or within the xterm window.</p>
+<h2 id="terminal-and-shell"><a class="header" href="#terminal-and-shell">Terminal and Shell</a></h2>
+<p>The Terminal is a program. Our terminal is Xterm.
+The terminal runs an instanace of a shell. The shell is BASH. BASH is a REPL</p>
+<dl>
+<dt id="repl"><a class="header" href="#repl">REPL</a></dt>
+<dd>Read Evaluate Print Loop</dd>
+</dl>
+<p>BASH waits for our commands.
+Let us enter a command. Type <code>echo hi</code>
+Hit enter.</p>
+<p>BASH read in our text. It evaluated it, ran it, and printed any output that was there, then looped waiting for more input.
+BASH saw our echo command. It printed what we provided echo. Very simple. Try it with some other text.
+<code>echo whatever i want</code></p>
+<h2 id="you-are-here"><a class="header" href="#you-are-here">You are here</a></h2>
+<p>BASH doesn’t exist in a void. It is a program existing somewhere in a file system.
+If you have a GUI</p>
+<dl>
+<dt id="gui"><a class="header" href="#gui">GUI</a></dt>
+<dd>Graphical User Interface</dd>
+</dl>
+<p>If you run (type out in the terminal and then press enter) the <code>pwd</code> command (print working directory) it shows <code>/home/guest</code>
+Open a file explorer program. Finder on Mac, File Explorer on windows, or on this virtual machine (rightclick the desktop) XFE File Manager.
+You can see the explorer program opened in your home directory <code>Xfe - /home/guest</code>. If you run  <code>ls</code> in the terminal. It shows readme.txt. This is a file.
+You can see it exists in our explorer program. They are both in the same directory.</p>
+<p>Try out another command <code>touch file.txt</code> it creates an empty file called file.txt. It shows up almost instantly in our explorer program.
+You can see it exists in the terminal too with <code>ls</code></p>
+<p>Another command <code>rm file.txt</code> this deletes our empty file.</p>
+<blockquote class="blockquote-tag blockquote-tag-caution">
+<p class="blockquote-tag-title"><svg viewbox="0 0 16 16" width="18" height="18"><path d="M4.47.22A.749.749 0 0 1 5 0h6c.199 0 .389.079.53.22l4.25 4.25c.141.14.22.331.22.53v6a.749.749 0 0 1-.22.53l-4.25 4.25A.749.749 0 0 1 11 16H5a.749.749 0 0 1-.53-.22L.22 11.53A.749.749 0 0 1 0 11V5c0-.199.079-.389.22-.53Zm.84 1.28L1.5 5.31v5.38l3.81 3.81h5.38l3.81-3.81V5.31L10.69 1.5ZM8 4a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0v-3.5A.75.75 0 0 1 8 4Zm0 8a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"></path></svg>Caution</p>
+<p>rm is dangerously powerful and deletes files without putting them in a trash can.
+The files are vaporized instantly.</p>
+</blockquote>
+<p>You can create a file in the explorer. Right click the empty space under the readme.txt and click <code>New File...</code>
+In the terminal run <code>clear</code> and then <code>ls</code> should show your new file.</p>
+<p>To create a folder use <code>mkdir foo</code> (MaKe DIRectory) it creates a foo directory. A foo folder. (folder and directory are synonyms)
+Another command <code>cd foo</code> (Change Directory) you can also double click that in your explorer and your terminal and file explorer will be in sync again.</p>
+<p>Pratice a little.
+<code>pdw</code> you are in the foo folder in your home directory.
+<code>touch test.txt</code>
+right click and delete test.txt in explorer
+<code>ls</code> and notice the terminal sees the directory is empty.
+and
+<code>clear</code> to remove all the text on your screen. If things ever get too busy for you, you can run the clear command. (I run this often)</p>
+<p>The larger concept is there is no syncronization needed. Both the terminal and explorer are looking at the “filesystem”. You edit files and create files, and delete files.
+No matter if you have a GUI or just a text based terminal. You are looking at the same thing and have the same powers.</p>
+<p>Tune in next time for file manipulation.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="basic-file-manipulation"><a class="header" href="#basic-file-manipulation">Basic file manipulation</a></h1>
+<h2 id="welcome-back-1"><a class="header" href="#welcome-back-1">Welcome back</a></h2>
+<p>Last time we covered the terminal that has within it a shell. Where we were in the system.
+Today we will learn about  Creating files, moving files (&amp; renaming), deleting files. And aliasing commands.</p>
+<h2 id="anything-you-can-do-i-can-do-better"><a class="header" href="#anything-you-can-do-i-can-do-better">Anything you can do I can do better</a></h2>
+<p>Let us learn how to do everything the fancy explorer GUI can do, from the terminal.
+<code>pwd</code> be sure we are still in the <code>/home/guest/foo</code> directory.
+We will make a few empty files.
+<code>touch lesson-1.txt</code>
+<code>touch lesson-2.txt</code>
+<code>touch lesson-3.txt</code>
+<code>touch lesson-44.txt</code></p>
+<p>Oh no a typo. While the GUI can rename it with a right click. The terminal does not have a command called rename. We can use the move command to rename our file.
+<code>mv lesson-44.txt lesson-4.txt</code> successfully renamed.</p>
+<blockquote class="blockquote-tag blockquote-tag-caution">
+<p class="blockquote-tag-title"><svg viewbox="0 0 16 16" width="18" height="18"><path d="M4.47.22A.749.749 0 0 1 5 0h6c.199 0 .389.079.53.22l4.25 4.25c.141.14.22.331.22.53v6a.749.749 0 0 1-.22.53l-4.25 4.25A.749.749 0 0 1 11 16H5a.749.749 0 0 1-.53-.22L.22 11.53A.749.749 0 0 1 0 11V5c0-.199.079-.389.22-.53Zm.84 1.28L1.5 5.31v5.38l3.81 3.81h5.38l3.81-3.81V5.31L10.69 1.5ZM8 4a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0v-3.5A.75.75 0 0 1 8 4Zm0 8a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"></path></svg>Caution</p>
+<p>mv can also be dangerous.</p>
+</blockquote>
+<p>If we renamed our new file accidentally in explorer from lesson-4.txt to lesson-3.txt explorer would warn us.
+<label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="images/screen02.png" alt="Overwrite warning prompt"><span class="img-wrapper"><img src="images/screen02.png" alt="Overwrite warning prompt"></span></label></p>
+<p>If we used <code>mv lesson-4.txt lesson-3.txt</code> it just overwrites the file. Whatever was in lesson-3.txt is gone.
+The tools are powerful and guardrails few. On some systems a safer version might exist <code>mv -n lesson-4.txt lesson-3.txt</code> the -n stands for No clobber. Aka do not overwrite existing files.</p>
+<p>Press the up arrowkey once to move into your history. It shows the past commands you have run. Press enter to re-run a command. You can put back lesson-4.</p>
+<h2 id="the-anykey"><a class="header" href="#the-anykey">The anykey</a></h2>
+<p><code>rm</code> is dangerously powerful. If you run <code>rm</code> without anything else it is an error. If we wanted to remove multiple files at once
+we can use <code>rm lesson-*</code> the * is a wildcard. A “glob in BASH terms” the * matches anything… so 1, 2, 14333
+<code>ls</code> shows yes all the files that match are gone. Let us add those files back. (feel free to tap the up arrow and use your history)
+<code>touch lesson-1.txt</code>
+<code>touch lesson-2.txt</code>
+<code>touch lesson-3.txt</code>
+<code>touch lesson-4.txt</code></p>
+<p>Try it with an extra prameter.
+<code>rm -i lesson-*</code>
+-i is interactive.</p>
+<p>It asks politely. Remove lesson-1.txt press y and enter to confirm or n and enter to say no.</p>
+<h2 id="me-with-a-moustache"><a class="header" href="#me-with-a-moustache">Me with a moustache</a></h2>
+<p>If you wanted rm to always ask you if you wanted to delete files. You can not change rm. You can change the alias.
+<code>alias rm='rm -i'</code>
+How do you know alias worked? run <code>alias rm</code> it will show <code>alias rm='rm -i'</code>
+Now <code>rm lesson-*</code> will ask you for each file you might want to remove.
+you could be silly and do <code>alias rm='ls'</code> now the rm command activates ls instead.
+Then <code>rm</code> nothing is valid <code>rm readme.txt</code> will say can not access no such file or directory.
+Saying ls (list) can not list the files in our “directory” readme.txt because it is not a directory.</p>
+<h2 id="ooops"><a class="header" href="#ooops">Ooops</a></h2>
+<p>If you make a mistake you can use the reset command to return your terminal to default.</p>
+<p>If you want to clear the screen you can also use ctrl+L to clear the screen on some systems.
+It is a lot to take in. Consider taking a quick break.</p>
+<p>Remembering what you were up to. Use the <code>history</code> command to look back at what you were running it should give you some clues as to what you were doing previously.</p>
+<p>Next time on computer code-Z: Hidden files.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="hidden-files"><a class="header" href="#hidden-files">Hidden Files</a></h1>
+<h2 id="unix-ism"><a class="header" href="#unix-ism">Unix-ism</a></h2>
+<p>You might not know but there’s a few files more than readme.txt on the system. Even under your current home directory of <code>/home/guest</code>
+The explorer does not show them by default. For XFE the setting is Panel &gt; hidden files.
+For windows look under control pannel &gt; Appearance and Personalization &gt; File explorer show hidden files and folders.
+Even <code>ls</code> does not show the hidden files. For that you have got to use the flag <code>ls -a</code> anything after a - is a flag. Most commands accept a few.
+You can write them together <code>ls -la</code> or split <code>ls -l -a</code> or in any order. Some flags ask for things like files those ones need to go last and remain on their own.
+We will cover some flags that take input later.</p>
+<h2 id="creating-hidden-files"><a class="header" href="#creating-hidden-files">Creating hidden files</a></h2>
+<p>We learned the <code>touch</code> command previously. You might have noticed a pattern in these hidden files. They all start with a dot.
+Use <code>touch .evil_plans.txt</code> to make our own hidden file. Hidden does not mean secure.
+Anyone with <code>ls -a</code> can see these hidden files, hiding files keeps directories looking clean so your prefrences and various system files remain out of the way.</p>
+<blockquote class="blockquote-tag blockquote-tag-caution">
+<p class="blockquote-tag-title"><svg viewbox="0 0 16 16" width="18" height="18"><path d="M4.47.22A.749.749 0 0 1 5 0h6c.199 0 .389.079.53.22l4.25 4.25c.141.14.22.331.22.53v6a.749.749 0 0 1-.22.53l-4.25 4.25A.749.749 0 0 1 11 16H5a.749.749 0 0 1-.53-.22L.22 11.53A.749.749 0 0 1 0 11V5c0-.199.079-.389.22-.53Zm.84 1.28L1.5 5.31v5.38l3.81 3.81h5.38l3.81-3.81V5.31L10.69 1.5ZM8 4a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0v-3.5A.75.75 0 0 1 8 4Zm0 8a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"></path></svg>Caution</p>
+<p>rm can still delete files starting with a dot. You can delete files you do not even know exist.</p>
+</blockquote>
+<p>Not only can files be hidden but directories too. <code>mkdir .evil_plans_2026</code>
+rm will not delete a directory without some special flags. Windows doesn’t follow the . convention for hidden files.</p>
+<h2 id="is-this-a-file"><a class="header" href="#is-this-a-file">Is this a file?</a></h2>
+<p><code>.</code> is both a directory and command. A great command <code>file</code> can tell us what type of file, a file is… if it even is a file!
+Not every system has file. We can also use the friendly echo to check if we have a file or directory. <code>[ -d '/home/guest/.' ] &amp;&amp; echo "directory"</code>
+you can change up the <code>'/home/guest/.'</code> to things like <code>/home/guest/readme.txt</code> if it’s not a directory it outputs nothing. Ooops… let us change it
+<code>ls [ -d /home/guest/readme.txt' ] &amp;&amp; echo "directory" || echo "not a directory"</code> tah-dah! The <code>-d</code> part is simply is it a directory? <code>[</code> means evaluate and <code>]</code> is the closing part of the evaluation.
+Be sure to get the spacing right between <code>[</code> and the commands inside. The &amp;&amp; means AND. What is and?
+And means X AND Y so if
+X is true AND Y is true the result is true. If either are false the result is false.
+<code>||</code> Or means this OR that. Only one needs to be true for the result to be true. If both are false only then is the result false.</p>
+<h2 id="special-files"><a class="header" href="#special-files">Special files</a></h2>
+<p>What is in <code>.</code>? within the dot directory is our current directory. It is a refrence to where ever we are. If you run <code>cd .</code> and then <code>pwd</code> you are still in the same directory.
+<code>..</code> is also magical. It will appear in any newly created directory too. <code>..</code> means up one directory. If you are traversing down through directories you can consider it like a back button.
+The real back button <code>cd -</code> will return you to the last directory you were in. <code>..</code> and <code>.</code> will always exist even in newly created folders.</p>
+<h2 id="automagic-file-name-completion"><a class="header" href="#automagic-file-name-completion">Automagic file name completion</a></h2>
+<p>Try <code>touch coolFile.txt</code>. and follow that up with <code>rm ./co</code> if you press tab you should see the terminal auto complete the file name for you.
+If you do <code>rm ./lesson-</code> rm will simply print out the potential file names you could have wanted to delete.
+If you had Fai.txt, and  Fbi.txt F will match both. Fa and tab will then fill out the rest of the file name for you.</p>
+<p>Come back next time for file searching!</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="file-searching"><a class="header" href="#file-searching">File searching</a></h1>
+<h2 id="all-terminal-all-the-time"><a class="header" href="#all-terminal-all-the-time">All terminal all the time</a></h2>
+<p>From here on out you can stick to the terminal. Graphics will not be required until the far far flung future in SDL3.</p>
+<h2 id="paging-dr-howard-dr-fine-dr-howard"><a class="header" href="#paging-dr-howard-dr-fine-dr-howard">Paging Dr Howard, Dr Fine, Dr Howard</a></h2>
+<p>Hitting you with another new command. <code>cat</code> (concatenate, aka glue together, and print to standard out)there is a huge file of words we can cat. It exists only on Linux and Mac systems. <code>cat /usr/share/dict/words</code>
+Oooh that is a lot of words. You can scroll that list. Let us learn about searching.
+While some terminals like iterm 2 have native searching (Ctrl + F). Xterm and others need to use a program like grep.
+<code>grep 'dave' /usr/share/dict/words</code> shows a few words all containing dave somewhere in them. What if you wanted only words starting with dave?
+<code>grep '^dave' /usr/share/dict/words</code> just those words starting with dave. Match the beggining of the line. There are additional patterns.
+<code>grep 'dave$' /usr/share/dict/words</code> oops nothing ends in dave… maybe ‘ly$’? Apparently a lot of words end in ly.</p>
+<h2 id="wax-on-wax-off"><a class="header" href="#wax-on-wax-off">Wax on Wax off</a></h2>
+<p><code>touch file.txt</code> we can make files and echo text. We can combine those two ideas. <code>echo hello</code>
+<code>echo hello &gt; file.txt</code> now we wrote hello into file.txt you can check it with <code>cat file.txt</code>.
+We can also write <code>echo a &gt; file.txt</code> when we cat file.txt you see we overwrote the contents of the file.
+<code>echo hello &gt; file.txt</code> and now we can do <code>echo a &gt;&gt; file.txt</code> it creates file.txt if it does not exist, and if it already has data in it, this command appends data to the end.
+<code>echo b &gt;&gt; file.txt</code> and <code>echo c &gt;&gt; file.txt</code> so if we <code>cat file.txt</code> then we get hello,a,b,c seperated by new lines.</p>
+<p>Pratice makes perfect. <code>grep b file.txt</code> (While wise to quote your strings, for quick and dirty commands that are lacking spaces you might be able to get away without quoting, try and follow good practice when you can)
+Tah-dah! B! For those who want to remember the line after <code>grep -A1 b file.txt</code> BC!
+<code>grep -B1 b file.txt</code> this gives us one line before. AC!
+<code>grep -C1 b file.txt</code> this gives us one line of context so a line above and below. “As above so below.”<sup class="footnote-reference" id="fr-Emerald Tablet-1"><a href="#footnote-Emerald Tablet">1</a></sup></p>
+<h2 id="a-heaping-helping-of-grep"><a class="header" href="#a-heaping-helping-of-grep">A Heaping Helping of Grep</a></h2>
+<p>Let us add to our file. <code>echo dave &gt;&gt; file.txt</code> and
+all caps <code>echo DAVE &gt;&gt; file.txt</code> if we grep
+<code>grep dave file.txt</code> only a single line. <code>grep -i dave file.txt</code> the -i flag means case insensitive. So upper or lower case. We match both.
+<code>grep -o '^d.'</code> will print da. -o means only the part that matches for partial printing. ^d means starting with d and the . means any letter after.
+<code>grep -i -o '^d.'</code> prints DA and da. It is a combo of both flags. You can also use <code>grep -io</code> or <code>grep -oi</code> the order of the flags does not matter and you can combine flags together.</p>
+<h2 id="pipelines"><a class="header" href="#pipelines">Pipelines</a></h2>
+<p>A powerful Unix feature. While we can <code>cat file.txt</code> we can also pipe the data from cat to another program. <code>|</code>  is the pipe character. Under the <code>\</code> on a US keyboard.
+Cat with the file name normally prints to “Standard Output” stdout for short. Grep can read from standard out, like so <code>cat file.txt | grep -i dave</code>
+this way grep does not require a file name it just reads the text. Pipes are great for combining things. <code>cat /usr/share/dict/words | grep -i dave</code> now how about refining the data further.
+<code>cat /usr/share/dict/words | grep -i dave | grep us</code> and if you go too far <code>cat /usr/share/dict/words | grep -i dave | grep i</code> nothing at all shows up. No data matches words containing dave that have i in them.
+You can treat pipes as a filter. A siv getting you down to just what you want to see.</p>
+<p>Tune in next time for paging.</p>
+<hr>
+<ol class="footnote-definition">
+<li id="footnote-Emerald Tablet">
+<p>Emerald Tablet ~800CE likely before then. <a href="#fr-Emerald Tablet-1">↩</a></p>
+</li>
+</ol>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="paging-files"><a class="header" href="#paging-files">Paging Files</a></h1>
+<h2 id="a-pager"><a class="header" href="#a-pager">A pager</a></h2>
+<p>You have noticed <code>cat /usr/share/dict/words</code> is a large file that requires scrolling. Some laptops or small devices lack a scroll wheel at all.
+This was account for in the olden times with the less command. Less is a pager, it pages through input. <code>less /usr/share/dict/words</code> you can then use the up and down arrow to scroll.
+The pageup and pagedown keys move entire pages at a time. Do not quit yet, but to exit less use <code>q</code> to quit.
+Windows <span class="fa-svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 93.7l183.6-25.3v177.4H0V93.7zm0 324.6l183.6 25.3V268.4H0v149.9zm203.8 28L448 480V268.4H203.8v177.9zm0-380.6v180.1H448V32L203.8 65.7z"/></svg></span> used to use a flag -p for the pager it had, many times windows will ship with more which is roughly the same as less.</p>
+<blockquote class="blockquote-tag blockquote-tag-caution">
+<p class="blockquote-tag-title"><svg viewbox="0 0 16 16" width="18" height="18"><path d="M4.47.22A.749.749 0 0 1 5 0h6c.199 0 .389.079.53.22l4.25 4.25c.141.14.22.331.22.53v6a.749.749 0 0 1-.22.53l-4.25 4.25A.749.749 0 0 1 11 16H5a.749.749 0 0 1-.53-.22L.22 11.53A.749.749 0 0 1 0 11V5c0-.199.079-.389.22-.53Zm.84 1.28L1.5 5.31v5.38l3.81 3.81h5.38l3.81-3.81V5.31L10.69 1.5ZM8 4a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0v-3.5A.75.75 0 0 1 8 4Zm0 8a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"></path></svg>Caution</p>
+<p>Not all commands are able quit cleanly in the VM. (Sorry I am working on making it work) the <code>yes</code> command is a specific pain point.
+You might have to use ps -a to show all running processes, and sudo kill <code>PID number (this changes with every program run)</code> to force close a process.</p>
+</blockquote>
+<h2 id="lateral-movement"><a class="header" href="#lateral-movement">Lateral movement</a></h2>
+<p>J and K will also move up and down. Those keybinds are common to VIM. A text editor.</p>
+<h2 id="searching"><a class="header" href="#searching">Searching</a></h2>
+<p>The <code>:</code> at the bottom of the screen is a command entry.
+Use <code>/</code> to search then type in <code>dave</code> press enter. You can still move up and down normally.
+<code>n</code> moves forward through the search results <code>shift+N or N</code>  searches backwards.
+Now you can quit with q.</p>
+<h2 id="less-is-more"><a class="header" href="#less-is-more">Less is More</a></h2>
+<p>more is another pager <code>more /usr/share/dict/words</code> it might be the exact same as less.</p>
+<h2 id="piping-too"><a class="header" href="#piping-too">Piping too</a></h2>
+<p>less works with pipes too <code>cat /usr/share/dict/words | less</code> a small difference is that less will not be able to show the name of the file.
+In this instance less does not know the name of the file it is only taking what cat prints to standard output so it treats the file as data.
+Why is that useful? You can combine less with other things <code>cat /usr/share/dict/words | grep dave | less</code> the output is not large enough for the pager but you should see the potential.
+Any large output getting filtered down and then making it easy to scroll on top of that.</p>
+<p>Tune in next time for saving files. (It is specific to the web VM so skip to the next chapter if you are running things at home)</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="saving-and-loading"><a class="header" href="#saving-and-loading">Saving (and loading)</a></h1>
+<h2 id="states"><a class="header" href="#states">States</a></h2>
+<p>A save state is simmilar to the concept for games. An exact point in time where the entire system and anything it was working on is saved.
+This will contain your files, but it contains all the files of the system and only runs here (or potentially the V86 site… if it does not run there it would be my fault not theirs so report any issues to me)</p>
+<h2 id="a-file-a-succulent-chinese-file"><a class="header" href="#a-file-a-succulent-chinese-file">A file, a succulent Chinese file</a></h2>
+<p>You will have to use the mv or cp commands to move any file you want to <code>/mnt/9p/</code> then enter the name of that file in the Get File From Emulator text entry. (The text entry will not appear until a file is moved or you run <code>cd /mnt/9p</code>)</p>
+<h2 id="many-files-make-light-work"><a class="header" href="#many-files-make-light-work">Many files make light work</a></h2>
+<p>The get file input can only accept one file at a time. Let the computer help you out. Put your files in an archive. <code>tar -cvf archive.tar file1 file2</code> then move that tar file to <code>/mnt/9p/</code>
+Many modern systems can read tar files.
+Older windows systems might only read zip files without a program to help them like 7zip, win rar, or other programs.</p>
+<h2 id="lock-n-load"><a class="header" href="#lock-n-load">Lock n’ load</a></h2>
+<p>If you have a file or collection of files you want on the VM use add file. If you have many files tar them and upload the tar. The VM should fit ~300MB at least.
+The file system for it lives in RAM and is provided with a default level of RAM for smaller systems. Once your tar file is on the system copy it from <code>/mnt/9p</code> to <code>~/</code>
+Then <code>tar -xvf archive.tar</code> the c flag creates an archive and the x file extracts an archive.</p>
+<h1 id="save-your-files-before-this-point"><a class="header" href="#save-your-files-before-this-point">Save your files before this point</a></h1>
+<h2 id="vaporizing-by-default"><a class="header" href="#vaporizing-by-default">Vaporizing by default</a></h2>
+<p>Why does this VM allow you to refresh and delete all the files?
+Just in case you want to play around and feel safe. You can run the very dangerous</p>
+<blockquote class="blockquote-tag blockquote-tag-caution">
+<p class="blockquote-tag-title"><svg viewbox="0 0 16 16" width="18" height="18"><path d="M4.47.22A.749.749 0 0 1 5 0h6c.199 0 .389.079.53.22l4.25 4.25c.141.14.22.331.22.53v6a.749.749 0 0 1-.22.53l-4.25 4.25A.749.749 0 0 1 11 16H5a.749.749 0 0 1-.53-.22L.22 11.53A.749.749 0 0 1 0 11V5c0-.199.079-.389.22-.53Zm.84 1.28L1.5 5.31v5.38l3.81 3.81h5.38l3.81-3.81V5.31L10.69 1.5ZM8 4a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0v-3.5A.75.75 0 0 1 8 4Zm0 8a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"></path></svg>Caution</p>
+<p>DO <b>NOT</b> DO THIS AT HOME</p>
+</blockquote>
+<p><code>rm -rf /</code> the GUI mode of modern Linux warns you.</p>
+<blockquote>
+<p>rm: it is dangerous to operate recursively on ‘/’
+rm: use –no-preserve-root to override this failsafe</p>
+</blockquote>
+<p><code>sudo rm -rf / --no-preserve-root</code> and watch as all the files on the VM are vaporized.
+Even the basic commands like <code>ls</code> are deleted. F5 or refresh the page and everything returns to normal.
+A cozy sandbox where you choose specific files you want from the VM.</p>
+<p>Run anything as evil as you want in the sandbox. You will either run into a warning about the page being unresponsive in which case you should probably close the site.
+Or the VM will be messed up until you refresh the page.</p>
+<h2 id="size-matters"><a class="header" href="#size-matters">Size matters</a></h2>
+<p>While the VM is not optimized for file size. It can optimize your biniaries for file size.
+UPX is the universal binary packer. It can shrink the size of your binary so when downloading your file or sending it around it can take up less space.
+On the downside packers also exist for obfusticating viruses so it can trigger false alerts with anti virus software.</p>
+<p>Tune in next time for the most exciting chapter How to read the manual. (Please read the manuals, or rudely RTFM)</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="reading-the-manual"><a class="header" href="#reading-the-manual">Reading the Manual</a></h1>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="glossary-of-terms"><a class="header" href="#glossary-of-terms">Glossary of Terms</a></h1>
+<h2 id="a---z"><a class="header" href="#a---z">A - Z</a></h2>
+<dl>
+<dt id="bash-sometimes-shown-as-bash-1"><a class="header" href="#bash-sometimes-shown-as-bash-1">BASH (sometimes shown as Bash)</a></dt>
+<dd>Bourne Again SHell</dd>
+<dt id="gui-1"><a class="header" href="#gui-1">GUI</a></dt>
+<dd>Graphical User Interface</dd>
+<dt id="repl-1"><a class="header" href="#repl-1">REPL</a></dt>
+<dd>Read Evaluate Print Loop</dd>
+<dt id="vm"><a class="header" href="#vm">VM</a></dt>
+<dd>Virtual Machine</dd>
+</dl>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+        <script>
+            window.playground_line_numbers = true;
+        </script>
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+        <script src="ace-2a3cd908.js"></script>
+        <script src="mode-rust-2c9d5c9a.js"></script>
+        <script src="editor-16ca416c.js"></script>
+        <script src="theme-dawn-4493f9c8.js"></script>
+        <script src="theme-tomorrow_night-9dbe62a9.js"></script>
+
+        <script src="elasticlunr-ef4e11c1.min.js"></script>
+        <script src="mark-09e88c2c.min.js"></script>
+        <script src="searcher-09f2665d.js"></script>
+
+        <script src="clipboard-1626706a.min.js"></script>
+        <script src="highlight-abc7f01d.js"></script>
+        <script src="book-609e4cb8.js"></script>
+
+        <!-- Custom JS scripts -->
+
+        <script>
+        window.addEventListener('load', function() {
+            window.setTimeout(window.print, 100);
+        });
+        </script>
+
+
+    </div>
+    </body>
+</html>

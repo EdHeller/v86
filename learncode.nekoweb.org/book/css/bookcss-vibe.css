@@ -1,0 +1,340 @@
+/* bookcss-vibe.css: the styles of bookjs-vibe.js (runnable C/C++ blocks, the Formatting button, the menu bar). */
+
+/* Menu bar */
+
+/* With the table of contents closed, mdBook hides the bar on scroll-down and moves it with a script on every scroll event, which
+   looks like it jumps around. Keep it at the top, as it is when the table of contents is open. */
+html #mdbook-menu-bar {
+    position: sticky !important;
+    top: 0 !important;
+}
+
+/* Runnable code blocks */
+
+.wc-block {
+    position: relative;
+    margin: 1em 0;
+}
+.wc-block pre {
+    margin: 0;
+}
+.wc-bar {
+    position: absolute;
+    top: 4px;
+    right: 6px;
+    z-index: 2;
+    display: flex;
+    gap: 4px;
+    opacity: 0.35;
+    transition: opacity 0.15s;
+}
+[dir=rtl] .wc-bar {
+    right: unset;
+    left: 6px;
+}
+/* mdBook puts its own copy button in the corner of the block (43px wide): the bar sits next to it, not on top of it. */
+.wc-block:has(pre > .buttons) .wc-bar {
+    right: 50px;
+}
+[dir=rtl] .wc-block:has(pre > .buttons) .wc-bar {
+    right: unset;
+    left: 50px;
+}
+.wc-block:hover .wc-bar,
+.wc-block:focus-within .wc-bar {
+    opacity: 1;
+}
+.wc-bar button {
+    padding: 4px 8px;
+    font: inherit;
+    font-size: 0.75em;
+    line-height: 1;
+    color: var(--fg);
+    background: var(--bg);
+    border: 1px solid var(--quote-border);
+    border-radius: 4px;
+    cursor: pointer;
+}
+.wc-bar button:hover {
+    background: var(--theme-hover);
+}
+.wc-bar button[hidden] {
+    display: none;
+}
+.wc-bar .wc-run {
+    font-weight: 600;
+    color: var(--bg);
+    background: var(--links);
+    border-color: var(--links);
+}
+.wc-bar .wc-run:hover {
+    opacity: 0.85;
+    background: var(--links);
+}
+.wc-bar .wc-stop {
+    color: var(--bg);
+    background: var(--warning-border);
+    border-color: var(--warning-border);
+}
+/* The editor: a transparent text box over a copy of the code in the same place. The copy has the colours and dims the hidden lines. */
+.wc-editor {
+    position: relative;
+    margin: 0;
+}
+.wc-edit,
+.wc-edit-back {
+    box-sizing: border-box;
+    width: 100%;
+    margin: 0;
+    padding: 0.75em 1em;
+    font-family: var(--mono-font);
+    font-size: var(--code-font-size);
+    line-height: 1.5;
+    letter-spacing: normal;
+    tab-size: 2;
+    white-space: pre;
+    border: 1px solid var(--quote-border);
+    border-radius: 4px;
+}
+.wc-edit {
+    position: relative;
+    display: block;
+    min-height: 5em;
+    overflow: auto;
+    color: transparent;
+    caret-color: var(--fg);
+    resize: vertical;
+    background: transparent;
+}
+.wc-edit::selection {
+    color: transparent;
+    background: rgba(128, 128, 128, 0.35); /* see-through, so the code under it shows */
+}
+.wc-edit-back {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    background: var(--quote-bg);
+}
+.wc-edit-back code {
+    display: block;
+    padding: 0;
+    overflow: visible;
+    font: inherit;
+    white-space: inherit;
+    background: transparent;
+}
+/* Line numbers: book.toml's [output.html.playground] line-numbers = true. With every line shown they are the compiler's (data-n); with the
+   hidden lines hidden, the lines on the page are numbered 1, 2, 3 ... (data-v). */
+.wc-numbered .wc-line::before {
+    content: attr(data-n);
+    display: inline-block;
+    width: calc(var(--wc-digits, 1) * 1ch);
+    margin-inline-end: 1.2em;
+    color: var(--icons);
+    text-align: end;
+    user-select: none;
+}
+.wc-numbered.hide-boring .wc-line::before {
+    content: attr(data-v);
+}
+.wc-editor.wc-numbered {
+    --wc-gutter: calc(var(--wc-digits, 1) * 1ch + 1.2em);
+}
+.wc-editor.wc-numbered .wc-edit,
+.wc-editor.wc-numbered .wc-edit-back {
+    padding-inline-start: calc(1em + var(--wc-gutter));
+}
+.wc-edit-back code {
+    position: relative;
+}
+.wc-editor.wc-numbered .wc-line::before {
+    position: absolute;
+    inset-inline-end: 100%;
+    margin-inline-end: 1.2em;
+}
+.wc-out {
+    max-height: 24em;
+    margin: 4px 0 0;
+    padding: 0.6em 1em;
+    overflow: auto;
+    font-family: var(--mono-font);
+    font-size: var(--code-font-size);
+    color: inherit;
+    word-break: break-word;
+    white-space: pre-wrap;
+    background: var(--quote-bg);
+    border-inline-start: 3px solid var(--links);
+}
+.wc-out.wc-error {
+    border-inline-start-color: var(--warning-border);
+}
+.wc-out .wc-diag {
+    display: block;
+    margin-block-end: 0.4em;
+    color: var(--warning-border);
+}
+.wc-out .wc-note {
+    display: block;
+    font-size: 0.9em;
+    opacity: 0.6;
+}
+
+/* Formatting popup: the look of mdBook's theme menu */
+
+.formatting-popup {
+    left: 10px;
+    width: 27em;
+    max-width: calc(100vw - 20px);
+    max-height: calc(100vh - var(--menu-bar-height) - 20px);
+    padding: 6px 0 10px;
+    overflow: auto;
+    font-size: 0.8em;
+    line-height: 1.35;
+}
+[dir=rtl] .formatting-popup {
+    left: unset;
+    right: 10px;
+}
+.formatting-popup .mf-row {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 7px 16px 3px;
+}
+.formatting-popup .mf-label {
+    font-size: 0.8em;
+    font-weight: 600;
+    color: var(--icons);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}
+.formatting-popup .mf-select {
+    width: 100%;
+    padding: 5px 6px;
+    font: inherit;
+    font-size: 1.1em;
+    color: inherit;
+    background: var(--bg);
+    border: 1px solid var(--theme-popup-border);
+    border-radius: 4px;
+    cursor: pointer;
+}
+.formatting-popup .mf-select:hover {
+    background-color: var(--theme-hover);
+}
+.formatting-popup .mf-seg {
+    display: flex;
+    overflow: hidden;
+    border: 1px solid var(--theme-popup-border);
+    border-radius: 4px;
+}
+.formatting-popup .mf-seg button {
+    flex: 1 1 auto;
+    margin: 0;
+    padding: 6px 8px;
+    font: inherit;
+    color: inherit;
+    white-space: nowrap;
+    background: inherit;
+    border: 0;
+    border-inline-end: 1px solid var(--theme-popup-border);
+    cursor: pointer;
+}
+.formatting-popup .mf-seg button:last-child {
+    border-inline-end: 0;
+}
+.formatting-popup .mf-seg button:hover {
+    background-color: var(--theme-hover);
+}
+.formatting-popup .mf-seg button.active {
+    font-weight: 700;
+    background-color: var(--theme-hover);
+    box-shadow: inset 0 -3px 0 var(--sidebar-active);
+}
+.formatting-popup .mf-slider {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+}
+.formatting-popup .mf-slider input {
+    flex: 1;
+    accent-color: var(--sidebar-active);
+}
+.formatting-popup .mf-slider output {
+    min-width: 3.6em;
+    color: var(--icons);
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+}
+.formatting-popup .mf-reset {
+    display: block;
+    margin: 12px 16px 0;
+    padding: 0;
+    font: inherit;
+    color: var(--links);
+    text-decoration: underline;
+    background: none;
+    border: 0;
+    cursor: pointer;
+}
+.formatting-popup .mf-reset:hover {
+    text-decoration: none;
+}
+.formatting-popup .mf-credits {
+    display: block;
+    margin: 10px 16px 0;
+    font-size: 0.85em;
+    color: var(--icons);
+}
+.formatting-popup .mf-credits:hover {
+    color: var(--links);
+}
+.formatting-popup button:focus-visible,
+.formatting-popup input:focus-visible {
+    outline: 2px solid var(--sidebar-active);
+    outline-offset: -2px;
+}
+
+/* Text: the choices of the Formatting popup (bookjs-vibe.js sets the variables and data attributes on <html>) */
+
+.content main {
+    font-family: var(--vibe-font, inherit);
+    font-size: calc(var(--vibe-size, 1) * 1em);
+    line-height: calc(var(--vibe-spacing, 1.8) * 1em);
+    hyphens: manual;
+}
+/* Page width: 50em x text size x the width setting. "html" first so it wins over mdBook's own max-width. */
+html .content main {
+    max-width: calc(50em * var(--vibe-width, 1.2));
+}
+html[data-vibe-justify="justify"] .content main,
+html[data-vibe-justify="hyphens"] .content main {
+    text-align: justify;
+}
+html[data-vibe-justify="hyphens"] .content main {
+    hyphens: auto;
+}
+
+/* Paragraphs. Double spaced: a gap between paragraphs. Indented: paragraphs after the first are indented 2.5em, without a gap. Both. */
+html[data-vibe-paragraphs="double"] .content main p,
+html[data-vibe-paragraphs="both"] .content main p {
+    margin: 0 0 1em;
+    text-indent: 0;
+}
+html[data-vibe-paragraphs="indented"] .content main p {
+    margin: 0;
+    text-indent: 0;
+}
+html[data-vibe-paragraphs="indented"] .content main p + p,
+html[data-vibe-paragraphs="both"] .content main p + p {
+    text-indent: 2.5em;
+}
+
+@media print {
+    html .content main {
+        max-width: none;
+        font-size: 1em;
+    }
+}

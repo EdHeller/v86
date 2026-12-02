@@ -1,0 +1,56 @@
+Credits for the fonts of the Formatting button
+==============================================
+
+The fonts in this folder are from Google Fonts (https://fonts.google.com). Every one of them is licensed under the
+SIL Open Font License, Version 1.1 (https://openfontlicense.org).
+
+The license allows using, studying, copying, embedding and redistributing the fonts, also in a book, as long as the copyright
+notice and the license text stay with them. The notice of each font is below, copied from its OFL.txt in the Google Fonts
+repository (https://github.com/google/fonts); the full license is in the file OFL-<font>.txt in this folder.
+
+The fonts are not sold on their own and are not modified by this book: the .woff2 files (Latin and Latin Extended subsets) are
+the ones the Fontsource project (https://fontsource.org) distributes from Google Fonts. The font names, including the Reserved
+Font Names of the license, are used unchanged. The fonts are served from this book; the page does not contact Google.
+
+Literata
+  Copyright 2017 The Literata Project Authors (https://github.com/googlefonts/literata)
+  https://fonts.google.com/specimen/Literata        License: OFL-literata.txt
+
+Lora
+  Copyright 2011 The Lora Project Authors (https://github.com/cyrealtype/Lora-Cyrillic), with Reserved Font Name "Lora".
+  https://fonts.google.com/specimen/Lora            License: OFL-lora.txt
+
+Merriweather
+  Copyright 2020 The Merriweather Project Authors (https://github.com/EbenSorkin/Merriweather4) with Reserved Font Name "Merriweather".
+  https://fonts.google.com/specimen/Merriweather    License: OFL-merriweather.txt
+
+Source Serif 4
+  Copyright 2014 The Source Serif 4 Project Authors (https://github.com/adobe-fonts/source-serif)
+  https://fonts.google.com/specimen/Source+Serif+4  License: OFL-source-serif-4.txt
+
+Roboto
+  Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic)
+  https://fonts.google.com/specimen/Roboto          License: OFL-roboto.txt
+
+Inter
+  Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
+  https://fonts.google.com/specimen/Inter           License: OFL-inter.txt
+
+Atkinson Hyperlegible
+  Copyright 2020 Braille Institute of America, Inc.
+  https://fonts.google.com/specimen/Atkinson+Hyperlegible   License: OFL-atkinson-hyperlegible.txt
+
+Lexend
+  Copyright 2018 The Lexend Project Authors (https://github.com/googlefonts/lexend), with Reserved Font Name "RevReading Lexend".
+  https://fonts.google.com/specimen/Lexend          License: OFL-lexend.txt
+
+Source Code Pro
+  Copyright 2010, 2012 Adobe Systems Incorporated (http://www.adobe.com/), with Reserved Font Name 'Source'. All Rights Reserved.
+  Source is a trademark of Adobe Systems Incorporated in the United States and/or other countries.
+  https://fonts.google.com/specimen/Source+Code+Pro License: OFL-source-code-pro.txt
+
+Roboto Mono
+  Copyright 2015 The Roboto Mono Project Authors (https://github.com/googlefonts/robotomono)
+  https://fonts.google.com/specimen/Roboto+Mono     License: OFL-roboto-mono.txt
+
+Open Sans, the book's own text font, comes with mdBook (see fonts/OPEN-SANS-LICENSE.txt in the built book).

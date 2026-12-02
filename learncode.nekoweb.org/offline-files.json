@@ -1,0 +1,279 @@
+[
+ {
+  "url": "/",
+  "size": 31040
+ },
+ {
+  "url": "/elements.css",
+  "size": 1399
+ },
+ {
+  "url": "/favicon.svg",
+  "size": 1842
+ },
+ {
+  "url": "/index.html",
+  "size": 31040
+ },
+ {
+  "url": "/not_found.html",
+  "size": 303
+ },
+ {
+  "url": "/v86-fallback.wasm",
+  "size": 4646380
+ },
+ {
+  "url": "/v86.wasm",
+  "size": 4615601
+ },
+ {
+  "url": "/vm.html",
+  "size": 31204
+ },
+ {
+  "url": "/bios/seabios.bin",
+  "size": 131072
+ },
+ {
+  "url": "/bios/vgabios.bin",
+  "size": 36352
+ },
+ {
+  "url": "/book/404.html",
+  "size": 20590
+ },
+ {
+  "url": "/book/ayu-highlight-3fdfc3ac.css",
+  "size": 907
+ },
+ {
+  "url": "/book/book-609e4cb8.js",
+  "size": 30932
+ },
+ {
+  "url": "/book/chapter_0.html",
+  "size": 35349
+ },
+ {
+  "url": "/book/chapter_1_0.html",
+  "size": 29328
+ },
+ {
+  "url": "/book/chapter_1_1.html",
+  "size": 27949
+ },
+ {
+  "url": "/book/chapter_1_2.html",
+  "size": 28060
+ },
+ {
+  "url": "/book/chapter_1_3.html",
+  "size": 28022
+ },
+ {
+  "url": "/book/chapter_1_4.html",
+  "size": 26894
+ },
+ {
+  "url": "/book/chapter_1_5.html",
+  "size": 26095
+ },
+ {
+  "url": "/book/clipboard-1626706a.min.js",
+  "size": 10754
+ },
+ {
+  "url": "/book/elasticlunr-ef4e11c1.min.js",
+  "size": 18051
+ },
+ {
+  "url": "/book/favicon-8114d1fc.png",
+  "size": 5679
+ },
+ {
+  "url": "/book/favicon-de23e50b.svg",
+  "size": 1835
+ },
+ {
+  "url": "/book/highlight-493f70e1.css",
+  "size": 1209
+ },
+ {
+  "url": "/book/highlight-abc7f01d.js",
+  "size": 137537
+ },
+ {
+  "url": "/book/index.html",
+  "size": 35349
+ },
+ {
+  "url": "/book/mark-09e88c2c.min.js",
+  "size": 17320
+ },
+ {
+  "url": "/book/offline-link-d92d0854.js",
+  "size": 2682
+ },
+ {
+  "url": "/book/print.html",
+  "size": 62926
+ },
+ {
+  "url": "/book/searcher-09f2665d.js",
+  "size": 20294
+ },
+ {
+  "url": "/book/searchindex-e2572f25.js",
+  "size": 193287
+ },
+ {
+  "url": "/book/toc-3c50e796.js",
+  "size": 20800
+ },
+ {
+  "url": "/book/toc.html",
+  "size": 2826
+ },
+ {
+  "url": "/book/tomorrow-night-4c0ae647.css",
+  "size": 1694
+ },
+ {
+  "url": "/book/css/chrome-d279d366.css",
+  "size": 18032
+ },
+ {
+  "url": "/book/css/general-e96d0476.css",
+  "size": 11478
+ },
+ {
+  "url": "/book/css/print-9e4910d8.css",
+  "size": 689
+ },
+ {
+  "url": "/book/css/variables-8adf115d.css",
+  "size": 10422
+ },
+ {
+  "url": "/book/fonts/OPEN-SANS-LICENSE.txt",
+  "size": 11358
+ },
+ {
+  "url": "/book/fonts/SOURCE-CODE-PRO-LICENSE.txt",
+  "size": 4528
+ },
+ {
+  "url": "/book/fonts/fonts-9644e21d.css",
+  "size": 3818
+ },
+ {
+  "url": "/book/fonts/open-sans-v17-all-charsets-300-7736aa35.woff2",
+  "size": 44352
+ },
+ {
+  "url": "/book/fonts/open-sans-v17-all-charsets-300italic-2c7b95c0.woff2",
+  "size": 40656
+ },
+ {
+  "url": "/book/fonts/open-sans-v17-all-charsets-600-486c6759.woff2",
+  "size": 44936
+ },
+ {
+  "url": "/book/fonts/open-sans-v17-all-charsets-600italic-1a3e8659.woff2",
+  "size": 42120
+ },
+ {
+  "url": "/book/fonts/open-sans-v17-all-charsets-700-c22fe8c7.woff2",
+  "size": 44988
+ },
+ {
+  "url": "/book/fonts/open-sans-v17-all-charsets-700italic-238ae959.woff2",
+  "size": 40800
+ },
+ {
+  "url": "/book/fonts/open-sans-v17-all-charsets-800-3d2c812a.woff2",
+  "size": 44536
+ },
+ {
+  "url": "/book/fonts/open-sans-v17-all-charsets-800italic-ba1521ec.woff2",
+  "size": 40812
+ },
+ {
+  "url": "/book/fonts/open-sans-v17-all-charsets-italic-6c9463f7.woff2",
+  "size": 41076
+ },
+ {
+  "url": "/book/fonts/open-sans-v17-all-charsets-regular-2e3b1d34.woff2",
+  "size": 43236
+ },
+ {
+  "url": "/book/fonts/source-code-pro-v11-all-charsets-500-2bdd9410.woff2",
+  "size": 59140
+ },
+ {
+  "url": "/book/images/screen01.png",
+  "size": 30984
+ },
+ {
+  "url": "/css/v86.css",
+  "size": 8408
+ },
+ {
+  "url": "/css/vm.css",
+  "size": 1705
+ },
+ {
+  "url": "/css/xterm.min.css",
+  "size": 3976
+ },
+ {
+  "url": "/js/addon-fit.js",
+  "size": 1484
+ },
+ {
+  "url": "/js/addon-unicode-graphemes.js",
+  "size": 57896
+ },
+ {
+  "url": "/js/libv86.js",
+  "size": 477440
+ },
+ {
+  "url": "/js/offline.js",
+  "size": 5705
+ },
+ {
+  "url": "/js/v86-grapheme-terminal.js",
+  "size": 1486
+ },
+ {
+  "url": "/js/xterm.min.js",
+  "size": 488903
+ },
+ {
+  "url": "/images/v86-max-env-release-bzImage",
+  "mode": "gui",
+  "size": 4669952
+ },
+ {
+  "url": "/images/v86-max-env-release-rootfs.cpio.zst",
+  "mode": "gui",
+  "size": 80171113
+ },
+ {
+  "url": "/images/v86-nogui-bzImage",
+  "mode": "nogui",
+  "size": 4039168
+ },
+ {
+  "url": "/images/v86-nogui-rootfs.cpio.zst",
+  "mode": "nogui",
+  "size": 48058655
+ },
+ {
+  "url": "/images/v86-max-env-release-state.zst",
+  "mode": "gui",
+  "size": 98663518
+ }
+]
