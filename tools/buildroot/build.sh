@@ -6,6 +6,7 @@
 # Builds ONE environment per run; each gets its own bzImage + rootfs.cpio.zst (v86 unpacks it):
 #
 #   --no-gui              console only: bash, nano, gcc/g++, sound (no SDL3 unless --SDL3)
+#                         (every environment: the GNU tools below, --gnu-utils)
 #   --qemu                Xorg modesetting on bochs-drm (v86's Bochs/QEMU VGA), 1024x768x24
 #   --vesa WxHxBPP        VESA framebuffer, like Damn Small Linux's vga=: the kernel sets
 #                         the VBE mode at boot, then vesafb + Xorg's fbdev driver
@@ -116,11 +117,17 @@
 #                         help. The fix is xterm's read sizes in ~/.Xdefaults, see there.)
 #   --niceness-fix        terminal shells at nice 1, one step below xterm (the default;
 #                         undoes an earlier --niceness-fix-off)
-#   --bash-dev            shell-script development kit: GNU sed, awk (gawk), grep, find/xargs,
-#                         coreutils (sort, date, stat...) and diffutils instead of BusyBox's
-#                         look-alikes; bash-completion, a script-friendly prompt/history/inputrc,
-#                         strace, ltrace, shfmt (formatter), bats (tests), jq, tree, bc, curl, nc,
-#                         lsof, ps/top (procps), time, patch, tmux and a `newscript` helper
+#   --gnu-utils           the real tools instead of BusyBox's look-alikes (the default, every
+#                         environment): GNU coreutils (ls, cp, sort, date, stat...), findutils
+#                         (find/xargs), grep, sed, awk (gawk), diffutils, tar (tar -xzf/-xJf work),
+#                         gzip, bzip2, xz, and ps/top (procps). BusyBox stays for the rest
+#                         (init, mount, vi...). ~12 MB more of RAM
+#   --no-gnu-utils        BusyBox's applets for all of these (smaller; its tar then still
+#                         reads .gz, .bz2 and .xz itself)
+#   --bash-dev            shell-script development kit: bash-completion, a script-friendly
+#                         prompt/history/inputrc, strace, ltrace, shfmt (formatter), bats (tests),
+#                         jq, tree, bc, curl, nc, lsof, time, patch, tmux and a `newscript` helper
+#                         (the GNU tools are in every image: --gnu-utils)
 #   --bashdb              add bashdb 5.2-1.2.0, a debugger for bash scripts: bashdb script.sh
 #                         (only bash scripts, under 1 MB)
 #   --no-bashdb           leave it out (the default)
@@ -154,9 +161,9 @@
 #   These add a suffix to the image name (e.g. v86-qemu-sdl3net-release-*); man pages
 #   only when not the default: v86-min-man-*, v86-qemu-noman-*; -nogcc for --no-gcc,
 #   -nomlterm for --no-mlterm, -noadie for --no-adie, -noshellcheck for --no-shellcheck, -tcc for --tcc, -wincc for --wincc (-notcc, -nowincc on --no-gui), -noupx for --no-upx,
-#   -nowords for --no-words, -nonicefix for --niceness-fix-off,
+#   -nowords for --no-words, -nonicefix for --niceness-fix-off, -nognu for --no-gnu-utils,
 #   -xz for --xz, -apic for --apic, -smp for --smp.
-#   Smallest image: --no-gui --no-man --no-gcc --no-shellcheck --no-upx --release --xz
+#   Smallest image: --no-gui --no-man --no-gcc --no-shellcheck --no-upx --no-gnu-utils --release --xz
 #
 # Caches (kept between runs; downloads are always kept unless you clean them)
 #   --no-cache            build without the host-tool snapshot and ccache (same as
@@ -234,7 +241,7 @@ trap 'die "aborted at line $LINENO"' ERR
 #  Arguments
 # ══════════════════════════════════════════════════════════════════════════════
 
-MODE="" W=0 H=0 BPP=0 BOOT_BPP=0 MIN=0 DRY=0 INCR=0 VID_MODE="" SDL="" SDLNET=0 RELEASE=0 PICKED="" MLTERM=1 ADIE=1 SHELLCHECK=1 TCC="" WINCC="" UPX=1 VIM=0 KBD="" JA=0 WORDS=1 BEEP=1 NICEFIX=1 BASHDEV=0 BASHDB=0 GDB=0 CGROUPS=0 ALL=0 MAN="" GCC=1 XZ=0 APIC=0 SMP=0 CLEAN=0 FRESH=0 REUSE=0
+MODE="" W=0 H=0 BPP=0 BOOT_BPP=0 MIN=0 DRY=0 INCR=0 VID_MODE="" SDL="" SDLNET=0 RELEASE=0 PICKED="" MLTERM=1 ADIE=1 SHELLCHECK=1 TCC="" WINCC="" UPX=1 VIM=0 KBD="" JA=0 WORDS=1 BEEP=1 NICEFIX=1 BASHDEV=0 GNU=1 BASHDB=0 GDB=0 CGROUPS=0 ALL=0 MAN="" GCC=1 XZ=0 APIC=0 SMP=0 CLEAN=0 FRESH=0 REUSE=0
 ARGS=("$@")                                     # for --all: passed on to every image
 set_mode() { [[ -z "$MODE" ]] || die "choose only one of --no-gui / --qemu / --vesa / --min"; MODE=$1; }
 parse_vesa() {
@@ -312,6 +319,8 @@ while (($#)); do
         --cgroups)        CGROUPS=1 ;;
         --no-cgroups)     CGROUPS=0 ;;
         --no-bash-dev)    BASHDEV=0 ;;
+        --gnu-utils)      GNU=1 ;;
+        --no-gnu-utils)   GNU=0 ;;
         --no-upx)         UPX=0 ;;
         --gcc)            GCC=1 ;;
         --xz)             XZ=1 ;;
@@ -434,8 +443,9 @@ TCC_DEFAULT=0 WINCC_DEFAULT=0
 [[ "$MODE" == nogui ]] && TCC_DEFAULT=$GCC WINCC_DEFAULT=1
 [[ -n "$TCC" ]] || TCC=$TCC_DEFAULT
 [[ -n "$WINCC" ]] || WINCC=$WINCC_DEFAULT
-[[ "$MODE" == smoke ]] && MAN=0 SHELLCHECK=0 TCC=0 WINCC=0 UPX=0 VIM=0 KBD=0 JA=0 WORDS=0 BASHDEV=0 BASHDB=0 GDB=0
+[[ "$MODE" == smoke ]] && MAN=0 SHELLCHECK=0 TCC=0 WINCC=0 UPX=0 VIM=0 KBD=0 JA=0 WORDS=0 BASHDEV=0 GNU=0 BASHDB=0 GDB=0
 ((TCC && !GCC)) && die "--tcc uses gcc's C headers and crt files: leave out --no-gcc, or use only --wincc"
+((BASHDEV && !GNU)) && die "--bash-dev's aliases and scripts use the GNU tools (ls --color...): leave out --no-gnu-utils"
 if [[ "$MODE" != smoke ]]; then                  # extras get their own name: no collisions
     if ((SDLNET)); then NAME+="-sdl3net"                  # (implies SDL3)
     elif ((SDL != SDL_DEFAULT)); then NAME+=$( ((SDL)) && echo "-sdl3" || echo "-nosdl3"); fi
@@ -452,6 +462,7 @@ if [[ "$MODE" != smoke ]]; then                  # extras get their own name: no
     ((WORDS)) || NAME+="-nowords"
     ((BEEP)) || NAME+="-nobeep"
     ((GUI && !NICEFIX)) && NAME+="-nonicefix"
+    ((GNU)) || NAME+="-nognu"
     ((BASHDEV)) && NAME+="-bashdev"
     ((BASHDB)) && NAME+="-bashdb"
     ((GDB)) && NAME+="-gdb"
@@ -1923,6 +1934,10 @@ CONFIG_SUBST_WCHAR=63
 CONFIG_LAST_SUPPORTED_WCHAR=0
 CONFIG_UNICODE_COMBINING_WCHARS=y
 CONFIG_UNICODE_WIDE_WCHARS=y
+# tar -z, -j, -J (with --no-gnu-utils, where BusyBox's tar is the one; GNU tar has them anyway)
+CONFIG_FEATURE_SEAMLESS_GZ=y
+CONFIG_FEATURE_SEAMLESS_BZ2=y
+CONFIG_FEATURE_SEAMLESS_XZ=y
 EOF
 }
 
@@ -2830,9 +2845,9 @@ chk "LANG is a UTF-8 locale"               sh -c 'case "$LANG" in *.UTF-8|*.utf8
 s='aé€😀'
 chk "bash counts characters, not bytes"    test "${#s}" = 4
 chk "glibc decodes UTF-8 (\${s:3:1} = 😀)"  test "${s:3:1}" = '😀'
-chk "BusyBox wc -m counts characters"      test "$(printf 'é€😀' | wc -m)" = 3
+chk "wc -m counts characters"              test "$(printf 'é€😀' | wc -m)" = 3
 d=/tmp/unitest.$$; mkdir -p "$d" && : > "$d/ünï-😀.txt"
-chk "BusyBox ls shows a UTF-8 file name"   sh -c "ls '$d' | grep -qx 'ünï-😀.txt'"
+chk "ls shows a UTF-8 file name"           sh -c "ls '$d' | grep -qx 'ünï-😀.txt'"
 rm -rf "$d"
 chk "kernel console in UTF-8 mode"         grep -qx 1 /sys/module/vt/parameters/default_utf8
 if [ -x /usr/bin/xstart ]; then
@@ -4413,11 +4428,15 @@ EOF
         if ((KBD && GUI)); then echo 'BR2_PACKAGE_XAPP_SETXKBMAP=y'; fi
         if ((BASHDB)); then echo 'BR2_PACKAGE_BASHDB=y'; fi
         if ((GDB)); then printf '%s\n' BR2_PACKAGE_GDB=y BR2_PACKAGE_GDB_SERVER=y BR2_PACKAGE_GDB_DEBUGGER=y; fi
-        if ((BASHDEV)); then printf '%s\n' BR2_PACKAGE_COREUTILS=y BR2_PACKAGE_GAWK=y BR2_PACKAGE_GREP=y \
-            BR2_PACKAGE_SED=y BR2_PACKAGE_FINDUTILS=y BR2_PACKAGE_DIFFUTILS=y BR2_PACKAGE_PATCH=y \
+        # --gnu-utils: the real tools over BusyBox's applets (each of these Buildroot packages is
+        # installed after BusyBox and takes the applet's place: verify_image checks it)
+        if ((GNU)); then printf '%s\n' BR2_PACKAGE_COREUTILS=y BR2_PACKAGE_FINDUTILS=y BR2_PACKAGE_GREP=y \
+            BR2_PACKAGE_SED=y BR2_PACKAGE_GAWK=y BR2_PACKAGE_DIFFUTILS=y BR2_PACKAGE_TAR=y BR2_PACKAGE_GZIP=y \
+            BR2_PACKAGE_BZIP2=y BR2_PACKAGE_XZ=y BR2_PACKAGE_PROCPS_NG=y; fi
+        if ((BASHDEV)); then printf '%s\n' BR2_PACKAGE_PATCH=y \
             BR2_PACKAGE_BASH_COMPLETION=y BR2_PACKAGE_STRACE=y BR2_PACKAGE_LTRACE=y BR2_PACKAGE_JQ=y \
             BR2_PACKAGE_BATS_CORE=y BR2_PACKAGE_BATS_SUPPORT=y BR2_PACKAGE_BATS_ASSERT=y BR2_PACKAGE_BATS_FILE=y \
-            BR2_PACKAGE_TREE=y BR2_PACKAGE_BC=y BR2_PACKAGE_NETCAT=y BR2_PACKAGE_LSOF=y BR2_PACKAGE_PROCPS_NG=y \
+            BR2_PACKAGE_TREE=y BR2_PACKAGE_BC=y BR2_PACKAGE_NETCAT=y BR2_PACKAGE_LSOF=y \
             BR2_PACKAGE_TIME=y BR2_PACKAGE_TMUX=y BR2_PACKAGE_SHFMT=y; fi   # (curl, OpenSSL: every image)
         if ((GCC)); then printf '%s\n' 'BR2_PACKAGE_GCC_TARGET=y' 'BR2_PACKAGE_PKGCONF=y'; fi
         if ((MAN)); then printf '%s\n' 'BR2_PACKAGE_MANDOC=y' 'BR2_PACKAGE_MAN_PAGES=y' 'BR2_PACKAGE_LESS=y'; fi
@@ -4764,6 +4783,19 @@ verify_image() {
     for f in UNICODE_SUPPORT FEATURE_CHECK_UNICODE_IN_ENV; do
         grep -qx "CONFIG_$f=y" "$OUT"/build/busybox-*/.config || { warn "BusyBox built without CONFIG_$f"; ok=0; }
     done
+    # --gnu-utils: each of these is the real tool, and no BusyBox link of the name is left in a bin folder
+    # (a link in /bin can come before the real tool in /usr/bin in PATH). cpio -tv shows the links.
+    if ((GNU)); then
+        local bblinks
+        bblinks=$("$z" -dc "$img" | cpio -itv 2>/dev/null | awk '$1 ~ /^l/ && $NF ~ /(^|\/)busybox$/ { print $(NF-2) }')
+        for f in ls cp mv rm cat sort date stat head tail wc tr cut uniq du df sleep tar gzip gunzip zcat bzip2 xz \
+                 grep sed awk find xargs diff ps top free; do
+            grep -qE "^(\./)?(usr/)?s?bin/$f\$" <<<"$bblinks" && { warn "--gnu-utils: /$(grep -E "(usr/)?s?bin/$f\$" <<<"$bblinks" | head -1) is BusyBox's"; ok=0; }
+            grep -qE "(^|/)(usr/)?s?bin/$f\$" <<<"$list" || { warn "--gnu-utils: no $f in the image"; ok=0; }
+        done
+    else
+        grep -qx "CONFIG_FEATURE_SEAMLESS_GZ=y" "$OUT"/build/busybox-*/.config || { warn "BusyBox's tar without -z"; ok=0; }
+    fi
     ((RELEASE)) && grep -qE '(^|/)usr/bin/(selftest|devcheck|soundtest|unitest|emojitest|symboltest)$' <<<"$list" && { warn "--release image contains test programs"; ok=0; }
     ((GUI && !MLTERM)) && grep -qE '(^|/)(usr/bin/mlterm|usr/lib/libcairo\.so[.0-9]*|usr/lib/libharfbuzz\.so[.0-9]*)$' <<<"$list" && { warn "--no-mlterm image contains mlterm, cairo or HarfBuzz"; ok=0; }
     ((SDL)) || ! grep -qE '(^|/)usr/lib/libSDL3\.so' <<<"$list" || { warn "--no-SDL3 image contains SDL3"; ok=0; }

@@ -26,6 +26,7 @@ gdb strace ltrace
 mandoc mandoc-apropos man-pages docs
 upx kbd shellcheck shfmt bats bats-file
 coreutils sed gawk grep findutils diffutils patch time procps-ng lsof tree bc jq tmux
+tar gzip bzip2 xz
 curl openssl ca-certificates netcat-openbsd
 alsa-utils fastfetch
 "
@@ -117,6 +118,13 @@ log "checks"
 for c in bash nano gcc g++ tcc wincc i386-win32-tcc upx man apropos shellcheck shfmt bats gdb strace ltrace \
 	jq tree bc tmux lsof curl nc file less fastfetch aplay; do
 	command -v "$c" >/dev/null || { echo "missing: $c" >&2; exit 1; }
+done
+# GNU coreutils and the other GNU tools, not BusyBox's applets (the first in PATH, as a shell finds them)
+for c in ls cp mv rm cat sort date stat head tail wc tr cut uniq tee du df env sleep tar gzip gunzip zcat bzip2 xz \
+	grep sed awk find xargs diff ps top free; do
+	case "$(readlink -f "$(command -v "$c")")" in
+	*/busybox|'') echo "BusyBox's or missing: $c" >&2; exit 1 ;;
+	esac
 done
 [ "$(wc -l < /usr/share/dict/words)" -gt 100000 ] && grep -qx hello /usr/share/dict/words
 printf '#include <stdio.h>\nint main(void){puts("hi");return 0;}\n' > /tmp/t.c

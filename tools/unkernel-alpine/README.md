@@ -27,9 +27,12 @@ From `build.sh --no-gui` (its defaults): bash, nano, gcc/g++ with binutils, pkgc
 `x86_64-win32-tcc` and `i386-win32-tcc`, built from the same source as build.sh), upx, kbd, ShellCheck,
 `/usr/share/dict/words` (Debian's wamerican, the same file), alsa-utils, less, file, curl, openssl.
 
-From `--max-env`, for a console: the `--bash-dev` kit (GNU coreutils, sed, gawk, grep, findutils, diffutils,
-bash-completion, strace, ltrace, shfmt, bats, jq, tree, bc, netcat, lsof, procps, time, patch, tmux and `newscript`),
-gdb.
+The GNU tools in place of BusyBox's applets, as build.sh's `--gnu-utils` (its default): coreutils, findutils, grep,
+sed, gawk, diffutils, tar, gzip, bzip2, xz and procps (setup.sh checks that each command a shell finds is the real
+one; BusyBox stays for the rest: vi, more, which, mount...).
+
+From `--max-env`, for a console: the `--bash-dev` kit (bash-completion, strace, ltrace, shfmt, bats, jq, tree, bc,
+netcat, lsof, time, patch, tmux and `newscript`), gdb.
 
 The environment: the user `guest` (password `guest`, shell bash, home `/home/guest` with `readme.txt`, sudo without
 a password), root's password `root`, build.sh's prompt (`user@host:dir$`, with a failed command's status), inputrc,
