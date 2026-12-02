@@ -1,0 +1,7 @@
+#!/bin/sh
+# loadkeys (kbd) sets the keymap of a Linux text console. This machine's console is the page's terminal,
+# which gets your keys already translated by your computer's own keyboard layout: nothing to load.
+for real in /usr/bin/loadkeys /bin/loadkeys /usr/sbin/loadkeys /sbin/loadkeys; do
+    if [ -x "$real" ] && [ -e /dev/tty0 ]; then exec "$real" "$@"; fi
+done
+echo "loadkeys: this terminal uses your computer's keyboard layout already; there is no keymap to change." >&2

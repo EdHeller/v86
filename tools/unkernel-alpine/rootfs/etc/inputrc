@@ -1,0 +1,9 @@
+# Tab completion: the choices on the first Tab, any case, directories marked with a /
+set show-all-if-ambiguous on
+set completion-ignore-case on
+set colored-stats on
+set mark-directories on
+set mark-symlinked-directories on
+# Up/Down search the history for lines starting with what is typed
+"\e[A": history-search-backward
+"\e[B": history-search-forward

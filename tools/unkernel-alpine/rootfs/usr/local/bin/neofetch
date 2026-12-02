@@ -1,0 +1,3 @@
+#!/bin/sh
+# neofetch is gone from Alpine: fastfetch shows the same
+exec fastfetch "$@"

@@ -1,0 +1,9 @@
+#!/bin/sh
+# beep on | off: the bell (build.sh's images: the PC speaker on text consoles). Here the terminal is the
+# page's, which shows the bell instead of sounding it; the choice is kept in ~/.nobeep all the same.
+case "${1:-}" in
+    off) touch "$HOME/.nobeep"; echo "bell off" ;;
+    on)  rm -f "$HOME/.nobeep"; echo "bell on" ;;
+    '')  printf '\a' ;;
+    *)   echo "usage: beep [on|off]" >&2; exit 2 ;;
+esac
