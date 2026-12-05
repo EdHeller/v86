@@ -5,7 +5,7 @@
 #
 # Builds ONE environment per run; each gets its own bzImage + rootfs.cpio.zst (v86 unpacks it):
 #
-#   --no-gui              console only: bash, nano, gcc/g++, sound (no SDL3 unless --SDL3)
+#   --no-gui              console only: bash, nano, gcc/g++, sound, fastfetch (no SDL3 unless --SDL3)
 #                         (every environment: the GNU tools below, --gnu-utils)
 #   --qemu                Xorg modesetting on bochs-drm (v86's Bochs/QEMU VGA), 1024x768x24
 #   --vesa WxHxBPP        VESA framebuffer, like Damn Small Linux's vga=: the kernel sets
@@ -797,6 +797,8 @@ source "$BR2_EXTERNAL_V86_PATH/package/upx-target/Config.in"
 source "$BR2_EXTERNAL_V86_PATH/package/anthy-unicode/Config.in"
 source "$BR2_EXTERNAL_V86_PATH/package/uim/Config.in"
 source "$BR2_EXTERNAL_V86_PATH/package/words/Config.in"
+source "$BR2_EXTERNAL_V86_PATH/package/yyjson/Config.in"
+source "$BR2_EXTERNAL_V86_PATH/package/fastfetch/Config.in"
 EOF
     # Buildroot only includes external.mk; it registers our packages and tweaks.
     put "$EXT/external.mk" <<'EOF'
@@ -1458,6 +1460,76 @@ $(eval $(generic-package))
 EOF
     put "$EXT/package/words/words.hash" <<'EOF'
 sha256  69cb601ca0aa3a0750026a81d97b591431047a3823d785a5cc972235ecee69cc  wamerican_2020.12.07-4build1_all.deb
+EOF
+
+    # ── fastfetch (every image; it replaced neofetch): the system summary ("fastfetch"). Not in
+    # Buildroot. Debian's sources: its +dfsg tarball leaves out src/3rdparty (yyjson, the
+    # wide-character table, the sixel encoder), so fastfetch uses the yyjson library (packaged
+    # here too, from Debian's +ds tarball) and is built without wcwidth, as Debian builds it;
+    # sixel is only for Windows, macOS and Android. Its optional libraries (loaded with dlopen)
+    # are chosen here, not found by chance: XRandR and DRM where the image has them (the
+    # desktop's screen size, the GPU), nothing else. Checked: both build and run for i686
+    # with these options. ──
+    put "$EXT/package/yyjson/Config.in" <<'EOF'
+config BR2_PACKAGE_YYJSON
+	bool "yyjson"
+	help
+	  A fast JSON library in C (fastfetch reads its configuration with it).
+	  https://github.com/ibireme/yyjson
+EOF
+    put "$EXT/package/yyjson/yyjson.mk" <<'EOF'
+YYJSON_VERSION = 0.12.0
+YYJSON_SOURCE = yyjson_$(YYJSON_VERSION)+ds.orig.tar.xz
+YYJSON_SITE = https://deb.debian.org/debian/pool/main/y/yyjson
+YYJSON_LICENSE = MIT
+YYJSON_LICENSE_FILES = LICENSE
+YYJSON_INSTALL_STAGING = YES
+YYJSON_CONF_OPTS = -DYYJSON_BUILD_TESTS=OFF -DYYJSON_BUILD_DOC=OFF
+$(eval $(cmake-package))
+EOF
+    put "$EXT/package/yyjson/yyjson.hash" <<'EOF'
+sha256  40828f17feddccf475c164d1aa913476656b4263ab9896392106e4517d5b69dc  yyjson_0.12.0+ds.orig.tar.xz
+EOF
+    put "$EXT/package/fastfetch/Config.in" <<'EOF'
+config BR2_PACKAGE_FASTFETCH
+	bool "fastfetch"
+	select BR2_PACKAGE_YYJSON
+	help
+	  fastfetch: shows the system (OS, kernel, CPU, memory, shell,
+	  terminal...) next to a logo, like neofetch, written in C.
+	  https://github.com/fastfetch-cli/fastfetch
+EOF
+    put "$EXT/package/fastfetch/fastfetch.mk" <<'EOF'
+FASTFETCH_VERSION = 2.71.0
+FASTFETCH_SOURCE = fastfetch_$(FASTFETCH_VERSION)+dfsg.orig.tar.xz
+FASTFETCH_SITE = https://deb.debian.org/debian/pool/main/f/fastfetch
+FASTFETCH_LICENSE = MIT
+FASTFETCH_LICENSE_FILES = LICENSE
+FASTFETCH_DEPENDENCIES = yyjson
+FASTFETCH_CONF_OPTS = \
+	-DENABLE_SYSTEM_YYJSON=ON -DENABLE_WCWIDTH=OFF -DBUILD_FLASHFETCH=OFF -DBUILD_TESTS=OFF \
+	-DINSTALL_LICENSE=OFF -DSET_TWEAK=OFF -DENABLE_LTO=OFF -DENABLE_EMBEDDED_PCIIDS=OFF \
+	-DENABLE_EMBEDDED_AMDGPUIDS=OFF -DENABLE_LUA=OFF -DENABLE_LIBZFS=OFF -DENABLE_IMAGE_LOGO=OFF \
+	-DENABLE_VULKAN=OFF -DENABLE_WAYLAND=OFF -DENABLE_XCB_RANDR=OFF -DENABLE_VADRM=OFF -DENABLE_VAX11=OFF \
+	-DENABLE_VDPAU=OFF -DENABLE_GIO=OFF -DENABLE_DCONF=OFF -DENABLE_EET=OFF -DENABLE_DBUS=OFF \
+	-DENABLE_SQLITE3=OFF -DENABLE_RPM=OFF -DENABLE_EGL=OFF -DENABLE_GLX=OFF -DENABLE_OPENCL=OFF \
+	-DENABLE_FREETYPE=OFF -DENABLE_ELF=OFF -DENABLE_ZLIB=OFF
+ifeq ($(BR2_PACKAGE_XLIB_LIBXRANDR),y)
+FASTFETCH_DEPENDENCIES += xlib_libXrandr
+FASTFETCH_CONF_OPTS += -DENABLE_XRANDR=ON
+else
+FASTFETCH_CONF_OPTS += -DENABLE_XRANDR=OFF
+endif
+ifeq ($(BR2_PACKAGE_LIBDRM),y)
+FASTFETCH_DEPENDENCIES += libdrm
+FASTFETCH_CONF_OPTS += -DENABLE_DRM=ON
+else
+FASTFETCH_CONF_OPTS += -DENABLE_DRM=OFF
+endif
+$(eval $(cmake-package))
+EOF
+    put "$EXT/package/fastfetch/fastfetch.hash" <<'EOF'
+sha256  d26ab3a63c54c0e3cafc0e157513180a3ab307b2e7f10fdf4b3446c64cd69406  fastfetch_2.71.0+dfsg.orig.tar.xz
 EOF
 
     # ── --ja: Japanese input. Neither is in Buildroot; sources are Ubuntu's copies ──
@@ -2305,7 +2377,7 @@ Welcome to v86 $NAME.
 You are logged in as "$DEFAULT_USER" (password: $DEFAULT_USER). This folder,
 /home/$DEFAULT_USER, is your home: your files go here.
 
-  neofetch          show the system
+  fastfetch         show the system
   nano <file>       edit a file
   netup             start the network (v86 networking on the page; netdown stops it)
   curl <url>        fetch a web page or file (needs v86's networking on the page)
@@ -3244,7 +3316,7 @@ touch /var/log/fluxbox.log && chown "$U" /var/log/fluxbox.log
 # su without -l: HOME, USER, LOGNAME and SHELL become the user's; DISPLAY, PATH, LANG and
 # XAUTHORITY stay. -s /bin/sh runs .xinitrc, but it also sets SHELL=/bin/sh for the whole
 # desktop: give it the user's own shell from /etc/passwd back, or the xterms, uim-fep (ja,
-# whose shell then shows sh-5.2$) and neofetch would all see sh
+# whose shell then shows sh-5.2$) and fastfetch would all see sh
 exec su -s /bin/sh "$U" -c "cd && SHELL=\$(grep '^$U:' /etc/passwd | cut -d: -f7) && export SHELL=\${SHELL:-/bin/sh} && exec sh ./.xinitrc"
 EOF
     } | putx "$OVL/usr/bin/xsession"
@@ -4393,7 +4465,7 @@ BR2_PACKAGE_FILE=y
 BR2_PACKAGE_NCURSES_WCHAR=y
 # tput, clear, reset, tset (ncurses' programs)
 BR2_PACKAGE_NCURSES_TARGET_PROGS=y
-BR2_PACKAGE_NEOFETCH=y
+BR2_PACKAGE_FASTFETCH=y
 # curl, with TLS and the CA certificates for https
 BR2_PACKAGE_LIBCURL=y
 BR2_PACKAGE_LIBCURL_CURL=y
@@ -4737,7 +4809,8 @@ verify_image() {
     z="$OUT/host/bin/$( ((XZ)) && echo xz || echo zstd)"; [[ -x "$z" ]] || z=${z##*/}
     list=$("$z" -dc "$img" | cpio -it 2>/dev/null) || die "cannot read $img"
     local want=('usr/bin/nano' 'usr/share/nano/c\.nanorc' 'usr/bin/speaker-test' 'usr/bin/amixer'
-                'etc/asound\.conf' 'etc/init\.d/S31sound')
+                'etc/asound\.conf' 'etc/init\.d/S31sound' 'usr/bin/fastfetch' 'usr/lib/libyyjson\.so[.0-9]*')
+    grep -qE '(^|/)usr/bin/neofetch$' <<<"$list" && { warn "neofetch is in the image (fastfetch replaced it)"; ok=0; }
     ((GCC)) && want+=('usr/bin/gcc' 'usr/libexec/gcc/[^/]+/[^/]+/cc1' 'usr/include/stdio\.h' 'usr/lib/crt1\.o' 'usr/lib/libc\.so')
     ((SDL)) && want+=('usr/lib/libSDL3\.so')
     ((SDL && GCC)) && want+=('usr/include/SDL3/SDL\.h')
