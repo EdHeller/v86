@@ -4,20 +4,9 @@ import { dbg_assert, dbg_log } from "../log.js";
 
 // https://www.iana.org/assignments/ieee-802-numbers/ieee-802-numbers.xhtml
 const ETHERTYPE_IPV4 = 0x0800;
-const ETHERTYPE_ARP = 0x0806;
 const ETHERTYPE_IPV6 = 0x86DD;
 
-const IPV4_PROTO_ICMP = 1;
 const IPV4_PROTO_TCP = 6;
-const IPV4_PROTO_UDP = 17;
-
-const UNIX_EPOCH = new Date("1970-01-01T00:00:00Z").getTime();
-const NTP_EPOCH = new Date("1900-01-01T00:00:00Z").getTime();
-const NTP_EPOC_DIFF = UNIX_EPOCH - NTP_EPOCH;
-const TWO_TO_32 = Math.pow(2, 32);
-
-const DHCP_MAGIC_COOKIE = 0x63825363;
-const V86_ASCII = [118, 56, 54];
 
 /* For the complete TCP state diagram see:
  *
@@ -50,19 +39,17 @@ const ETH_TRAILER_SIZE    = 4;
 const IPV4_HEADER_SIZE    = 20;
 const IPV4_PAYLOAD_OFFSET = ETH_PAYLOAD_OFFSET + IPV4_HEADER_SIZE;
 const UDP_HEADER_SIZE     = 8;
-const UDP_PAYLOAD_OFFSET  = IPV4_PAYLOAD_OFFSET + UDP_HEADER_SIZE;
 const TCP_HEADER_SIZE     = 20;
 const TCP_PAYLOAD_OFFSET  = IPV4_PAYLOAD_OFFSET + TCP_HEADER_SIZE;
-const ICMP_HEADER_SIZE    = 4;
 
 const DEFAULT_DOH_SERVER = "cloudflare-dns.com";
 
+// net_handle's answers (src/rust/net.rs) besides a reply's length
+const NET_TCP = -1;
+const NET_DOH = -2;
+
 function a2ethaddr(bytes) {
     return [0,1,2,3,4,5].map((i) => bytes[i].toString(16)).map(x => x.length === 1 ? "0" + x : x).join(":");
-}
-
-function iptolong(parts) {
-    return parts[0] << 24 | parts[1] << 16 | parts[2] << 8 | parts[3];
 }
 
 class GrowableRingbuffer
@@ -161,7 +148,6 @@ export function create_eth_encoder_buf(mtu = MTU_DEFAULT)
 {
     const ETH_FRAME_SIZE = ETH_HEADER_SIZE + mtu + ETH_TRAILER_SIZE;
     const IPV4_PAYLOAD_SIZE = mtu - IPV4_HEADER_SIZE;
-    const UDP_PAYLOAD_SIZE = IPV4_PAYLOAD_SIZE - UDP_HEADER_SIZE;
 
     const eth_frame = new Uint8Array(ETH_FRAME_SIZE);
     const buffer = eth_frame.buffer;
@@ -171,8 +157,7 @@ export function create_eth_encoder_buf(mtu = MTU_DEFAULT)
         eth_frame_view: new DataView(buffer),
         eth_payload_view: new DataView(buffer, offset + ETH_PAYLOAD_OFFSET, mtu),
         ipv4_payload_view: new DataView(buffer, offset + IPV4_PAYLOAD_OFFSET, IPV4_PAYLOAD_SIZE),
-        udp_payload_view: new DataView(buffer, offset + UDP_PAYLOAD_OFFSET, UDP_PAYLOAD_SIZE),
-        text_encoder: new TextEncoder()
+        // (UDP, ARP and ICMP replies: the core's, src/rust/net.rs)
     };
 }
 
@@ -209,11 +194,6 @@ function view_set_zeros(offset, length, view, out)
  * @param {DataView} view
  * @param {Object} out
  */
-function view_set_string(offset, str, view, out)
-{
-    return out.text_encoder.encodeInto(str, out.eth_frame.subarray(view.byteOffset + offset)).written;
-}
-
 /**
  * Calculate internet checksum for view[0 : length] and return the 16-bit result.
  * Source: RFC768 and RFC1071 (chapter 4.1).
@@ -309,203 +289,62 @@ function handle_fake_tcp(packet, adapter)
     adapter.tcp_conn[tuple].process(packet);
 }
 
-function handle_fake_dns_static(packet, adapter)
+/**
+ * DNS over HTTPS: the question goes to the DoH server, its answer back from the router (the frame: the core's)
+ * @param {Uint8Array} frame the guest's
+ * @param {Uint8Array} question the UDP payload
+ */
+function handle_fake_dns_doh(frame, question, adapter)
 {
-    let reply = {};
-    reply.eth = { ethertype: ETHERTYPE_IPV4, src: adapter.router_mac, dest: packet.eth.src };
-    reply.ipv4 = {
-        proto: IPV4_PROTO_UDP,
-        src: adapter.router_ip,
-        dest: packet.ipv4.src,
-    };
-    reply.udp = { sport: 53, dport: packet.udp.sport };
-
-    let answers = [];
-    let flags = 0x8000; //Response,
-    flags |= 0x0180; // Recursion
-    // flags |= 0x0400; Authoritative
-
-    for(let i = 0; i < packet.dns.questions.length; ++i) {
-        let q = packet.dns.questions[i];
-
-        switch(q.type){
-            case 1: // A record
-                answers.push({
-                    name: q.name,
-                    type: q.type,
-                    class: q.class,
-                    ttl: 600,
-                    data: [192, 168, 87, 1]
-                });
-                break;
-            default:
-        }
-    }
-
-    reply.dns = {
-        id: packet.dns.id,
-        flags: flags,
-        questions: packet.dns.questions,
-        answers: answers
-    };
-    adapter.receive(make_packet(adapter.eth_encoder_buf, reply));
-    return true;
-}
-
-function handle_fake_dns_doh(packet, adapter)
-{
+    frame = new Uint8Array(frame);
     const fetch_url = `https://${adapter.doh_server || DEFAULT_DOH_SERVER}/dns-query`;
     const fetch_opts = {
         method: "POST",
         headers: [["content-type", "application/dns-message"]],
-        body: packet.udp.data
+        body: new Uint8Array(question),
     };
     fetch(fetch_url, fetch_opts).then(async (resp) => {
-        const reply = {
-            eth: {
-                ethertype: ETHERTYPE_IPV4,
-                src: adapter.router_mac,
-                dest: packet.eth.src
-            },
-            ipv4: {
-                proto: IPV4_PROTO_UDP,
-                src: adapter.router_ip,
-                dest: packet.ipv4.src
-            },
-            udp: {
-                sport: 53,
-                dport: packet.udp.sport,
-                data: new Uint8Array(await resp.arrayBuffer())
-            }
-        };
-        adapter.receive(make_packet(adapter.eth_encoder_buf, reply));
+        const answer = new Uint8Array(await resp.arrayBuffer());
+        const x = adapter.net_core;
+        const at = x["net_input"](frame.length + answer.length) >>> 0;
+        const input = new Uint8Array(x["memory"].buffer, at, frame.length + answer.length);
+        input.set(frame);
+        input.set(answer, frame.length);
+        const length = x["net_udp_reply"](adapter.id || 0, frame.length, 53);
+        if(length > 0) adapter.receive(new Uint8Array(x["memory"].buffer, x["net_output"]() >>> 0, length));
     });
     return true;
 }
 
-function handle_fake_dns(packet, adapter)
-{
-    if(adapter.dns_method === "static") {
-        return handle_fake_dns_static(packet, adapter);
-    }
-    else {
-        return handle_fake_dns_doh(packet, adapter);
-    }
-}
-
-function handle_fake_ntp(packet, adapter) {
-    let now = Date.now(); // - 1000 * 60 * 60 * 24 * 7;
-    let now_n = now + NTP_EPOC_DIFF;
-    let now_n_f = TWO_TO_32 * ((now_n % 1000) / 1000);
-
-    let reply = {};
-    reply.eth = { ethertype: ETHERTYPE_IPV4, src: adapter.router_mac, dest: packet.eth.src };
-    reply.ipv4 = {
-        proto: IPV4_PROTO_UDP,
-        src: packet.ipv4.dest,
-        dest: packet.ipv4.src,
-    };
-    reply.udp = { sport: 123, dport: packet.udp.sport };
-    let flags = (0 << 6) | (4 << 3) | 4;
-    reply.ntp = Object.assign({}, packet.ntp);
-    reply.ntp.flags = flags;
-    reply.ntp.poll = 10;
-    reply.ntp.ori_ts_i = packet.ntp.trans_ts_i;
-    reply.ntp.ori_ts_f = packet.ntp.trans_ts_f;
-
-    reply.ntp.rec_ts_i = now_n / 1000;
-    reply.ntp.rec_ts_f = now_n_f;
-
-    reply.ntp.trans_ts_i = now_n / 1000;
-    reply.ntp.trans_ts_f = now_n_f;
-
-    reply.ntp.stratum = 2;
-    adapter.receive(make_packet(adapter.eth_encoder_buf, reply));
-    return true;
-}
-
-function handle_fake_dhcp(packet, adapter) {
-    let reply = {};
-    reply.eth = { ethertype: ETHERTYPE_IPV4, src: adapter.router_mac, dest: packet.eth.src };
-    reply.ipv4 = {
-        proto: IPV4_PROTO_UDP,
-        src: adapter.router_ip,
-        dest: adapter.vm_ip,
-    };
-    reply.udp = { sport: 67, dport: 68, };
-    reply.dhcp = {
-        htype: 1,
-        hlen: 6,
-        hops: 0,
-        xid: packet.dhcp.xid,
-        secs: 0,
-        flags: 0,
-        ciaddr: 0,
-        yiaddr: iptolong(adapter.vm_ip),
-        siaddr: iptolong(adapter.router_ip),
-        giaddr: iptolong(adapter.router_ip),
-        chaddr: packet.dhcp.chaddr,
-    };
-
-    let options = [];
-
-    // idk, it seems like op should be 3, but udhcpc sends 1
-    let fix = packet.dhcp.options.find(function(x) { return x[0] === 53; });
-    if( fix && fix[2] === 3 ) packet.dhcp.op = 3;
-
-    if(packet.dhcp.op === 1) {
-        reply.dhcp.op = 2;
-        options.push(new Uint8Array([53, 1, 2]));
-    }
-
-    if(packet.dhcp.op === 3) {
-        reply.dhcp.op = 2;
-        options.push(new Uint8Array([53, 1, 5]));
-        options.push(new Uint8Array([51, 4, 8, 0, 0, 0]));  // Lease Time
-    }
-
-    let router_ip = [adapter.router_ip[0], adapter.router_ip[1], adapter.router_ip[2], adapter.router_ip[3]];
-    options.push(new Uint8Array([1, 4, 255, 255, 255, 0])); // Netmask
-    if(adapter.masquerade) {
-        options.push(new Uint8Array([3, 4].concat(router_ip))); // Router
-        options.push(new Uint8Array([6, 4].concat(router_ip))); // DNS
-    }
-    options.push(new Uint8Array([54, 4].concat(router_ip))); // DHCP Server
-    options.push(new Uint8Array([60, 3].concat(V86_ASCII))); // Vendor
-    options.push(new Uint8Array([255, 0]));
-
-    reply.dhcp.options = options;
-    adapter.receive(make_packet(adapter.eth_encoder_buf, reply));
-}
-
+/**
+ * A frame from the guest. ARP, ping, DHCP, NTP, static DNS and the UDP echo port are answered in the core
+ * (src/rust/net.rs, net_handle); TCP and DNS over HTTPS here.
+ * @param {Uint8Array} data
+ */
 export function handle_fake_networking(data, adapter) {
-    let packet = {};
-    parse_eth(data, packet);
-
-    if(packet.ipv4) {
-        if(packet.tcp) {
-            handle_fake_tcp(packet, adapter);
-        }
-        else if(packet.udp) {
-            if(packet.dns) {
-                handle_fake_dns(packet, adapter);
-            }
-            else if(packet.dhcp) {
-                handle_fake_dhcp(packet, adapter);
-            }
-            else if(packet.ntp) {
-                handle_fake_ntp(packet, adapter);
-            }
-            else if(packet.udp.dport === 8) {
-                handle_udp_echo(packet, adapter);
-            }
-        }
-        else if(packet.icmp && packet.icmp.type === 8) {
-            handle_fake_ping(packet, adapter);
-        }
+    const x = adapter.net_core;
+    const mac = adapter.router_mac, ip = a => (a[0] << 24 | a[1] << 16 | a[2] << 8 | a[3]) >>> 0;
+    x["net_configure"](adapter.id || 0, (mac[0] << 24 | mac[1] << 16 | mac[2] << 8 | mac[3]) >>> 0, mac[4] << 8 | mac[5],
+        ip(adapter.router_ip), ip(adapter.vm_ip), !!adapter.masquerade, adapter.dns_method === "static", adapter.mtu || 0);
+    const at = x["net_input"](data.length) >>> 0;
+    new Uint8Array(x["memory"].buffer, at, data.length).set(data);
+    const result = x["net_handle"](adapter.id || 0, Date.now());
+    if(result > 0)
+    {
+        adapter.receive(new Uint8Array(x["memory"].buffer, x["net_output"]() >>> 0, result));
     }
-    else if(packet.arp && packet.arp.oper === 1 && packet.arp.ptype === ETHERTYPE_IPV4) {
-        arp_whohas(packet, adapter);
+    else if(result === NET_TCP)
+    {
+        const packet = {};
+        parse_eth(data, packet);
+        if(packet.tcp) handle_fake_tcp(packet, adapter);
+    }
+    else if(result === NET_DOH)
+    {
+        // (the UDP payload: after the IPv4 header and the UDP header, as far as the IPv4 length goes)
+        const ip_start = ETH_HEADER_SIZE, ihl = (data[ip_start] & 0x0F) * 4;
+        const ip_end = ip_start + Math.min((data[ip_start + 2] << 8 | data[ip_start + 3]), data.length - ip_start);
+        handle_fake_dns_doh(data, data.subarray(Math.min(ip_start + ihl + UDP_HEADER_SIZE, ip_end), ip_end), adapter);
     }
 }
 
@@ -529,9 +368,6 @@ function parse_eth(data, o) {
     if(ethertype === ETHERTYPE_IPV4) {
         parse_ipv4(payload, o);
     }
-    else if(ethertype === ETHERTYPE_ARP) {
-        parse_arp(payload, o);
-    }
     else if(ethertype === ETHERTYPE_IPV6) {
         dbg_log("Unimplemented: ipv6");
     }
@@ -546,44 +382,10 @@ function write_eth(spec, out) {
     view_set_array(6, spec.eth.src, view, out);
     view.setUint16(12, spec.eth.ethertype);
     let len = ETH_HEADER_SIZE;
-    if(spec.arp) {
-        len += write_arp(spec, out);
-    }
-    else if(spec.ipv4) {
+    if(spec.ipv4) {
         len += write_ipv4(spec, out);
     }
     return len;
-}
-
-function parse_arp(data, o) {
-    let view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    let hlen = data[4];
-    let plen = data[5];
-
-    let arp = {
-        htype: view.getUint16(0),
-        ptype: view.getUint16(2),
-        oper: view.getUint16(6),
-        sha: data.subarray(8, 14),
-        spa: data.subarray(14, 18),
-        tha: data.subarray(18, 24),
-        tpa: data.subarray(24, 28),
-    };
-    o.arp = arp;
-}
-
-function write_arp(spec, out) {
-    const view = out.eth_payload_view;
-    view.setUint16(0, spec.arp.htype);
-    view.setUint16(2, spec.arp.ptype);
-    view.setUint8(4, spec.arp.sha.length);
-    view.setUint8(5, spec.arp.spa.length);
-    view.setUint16(6, spec.arp.oper);
-    view_set_array(8, spec.arp.sha, view, out);
-    view_set_array(14, spec.arp.spa, view, out);
-    view_set_array(18, spec.arp.tha, view, out);
-    view_set_array(24, spec.arp.tpa, view, out);
-    return 28;
 }
 
 function parse_ipv4(data, o) {
@@ -618,14 +420,8 @@ function parse_ipv4(data, o) {
 
     o.ipv4 = ipv4;
     let ipdata = data.subarray(ihl * 4, len);
-    if(proto === IPV4_PROTO_ICMP) {
-        parse_icmp(ipdata, o);
-    }
-    else if(proto === IPV4_PROTO_TCP) {
+    if(proto === IPV4_PROTO_TCP) {
         parse_tcp(ipdata, o);
-    }
-    else if(proto === IPV4_PROTO_UDP) {
-        parse_udp(ipdata, o);
     }
 }
 
@@ -635,13 +431,7 @@ function write_ipv4(spec, out) {
     const version = 4;
 
     let len = IPV4_HEADER_SIZE;
-    if(spec.icmp) {
-        len += write_icmp(spec, out);
-    }
-    else if(spec.udp) {
-        len += write_udp(spec, out);
-    }
-    else if(spec.tcp) {
+    if(spec.tcp) {
         len += write_tcp(spec, out);
     }
 
@@ -657,281 +447,6 @@ function write_ipv4(spec, out) {
     view_set_array(16, spec.ipv4.dest, view, out);
     view.setUint16(10, calc_inet_checksum(IPV4_HEADER_SIZE, 0, view, out));
     return len;
-}
-
-function parse_icmp(data, o) {
-    let view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    let icmp = {
-        type: view.getUint8(0),
-        code: view.getUint8(1),
-        checksum: view.getUint16(2),
-        data: data.subarray(4)
-    };
-    o.icmp = icmp;
-}
-
-function write_icmp(spec, out) {
-    const view = out.ipv4_payload_view;
-    view.setUint8(0, spec.icmp.type);
-    view.setUint8(1, spec.icmp.code);
-    view.setUint16(2, 0); // checksum initially zero before calculation
-    const data_length = view_set_array(ICMP_HEADER_SIZE, spec.icmp.data, view, out);
-    const total_length = ICMP_HEADER_SIZE + data_length;
-    view.setUint16(2, calc_inet_checksum(total_length, 0, view, out));
-    return total_length;
-}
-
-function parse_udp(data, o) {
-    let view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    let udp = {
-        sport: view.getUint16(0),
-        dport: view.getUint16(2),
-        len: view.getUint16(4),
-        checksum: view.getUint16(6),
-        data: data.subarray(8),
-        data_s: new TextDecoder().decode(data.subarray(8))
-    };
-
-    //dbg_assert(udp.data.length + 8 == udp.len);
-    if(udp.dport === 67 || udp.sport === 67) { //DHCP
-        parse_dhcp(data.subarray(8), o);
-    }
-    else if(udp.dport === 53 || udp.sport === 53) {
-        parse_dns(data.subarray(8), o);
-    }
-    else if(udp.dport === 123) {
-        parse_ntp(data.subarray(8), o);
-    }
-    o.udp = udp;
-}
-
-function write_udp(spec, out) {
-    const view = out.ipv4_payload_view;
-    let total_length = UDP_HEADER_SIZE;
-    if(spec.dhcp) {
-        total_length += write_dhcp(spec, out);
-    }
-    else if(spec.dns) {
-        total_length += write_dns(spec, out);
-    }
-    else if(spec.ntp) {
-        total_length += write_ntp(spec, out);
-    }
-    else {
-        total_length += view_set_array(0, spec.udp.data, out.udp_payload_view, out);
-    }
-
-    view.setUint16(0, spec.udp.sport);
-    view.setUint16(2, spec.udp.dport);
-    view.setUint16(4, total_length);
-    view.setUint16(6, 0); // checksum initially zero before calculation
-
-    const pseudo_header =
-        (spec.ipv4.src[0] << 8 | spec.ipv4.src[1]) +
-        (spec.ipv4.src[2] << 8 | spec.ipv4.src[3]) +
-        (spec.ipv4.dest[0] << 8 | spec.ipv4.dest[1]) +
-        (spec.ipv4.dest[2] << 8 | spec.ipv4.dest[3]) +
-        IPV4_PROTO_UDP +
-        total_length;
-    view.setUint16(6, calc_inet_checksum(total_length, pseudo_header, view, out));
-    return total_length;
-}
-
-function parse_dns(data, o) {
-    let view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    let dns = {
-        id: view.getUint16(0),
-        flags: view.getUint16(2),
-        questions: [],
-        answers: []
-    };
-
-    let qdcount = view.getUint16(4);
-    let ancount = view.getUint16(6);
-    let nscount = view.getUint16(8);
-    let arcount = view.getUint16(10);
-
-    let offset = 12;
-    function read_dstr() {
-        let o = [];
-        let len;
-        do {
-            len = view.getUint8(offset);
-            o.push(new TextDecoder().decode(data.subarray(offset+1, offset+1+len)));
-            offset += len + 1;
-        } while(len > 0);
-        return o;
-    }
-
-    for(let i = 0; i < qdcount; i++) {
-        dns.questions.push({
-            name: read_dstr(),
-            type: view.getInt16(offset),
-            class: view.getInt16(offset + 2)
-        });
-        offset += 4;
-    }
-    for(let i = 0; i < ancount; i++) {
-        let ans = {
-            name: read_dstr(),
-            type: view.getInt16(offset),
-            class: view.getUint16(offset + 2),
-            ttl: view.getUint32(offset + 4)
-        };
-        offset += 8;
-        let rdlen = view.getUint16(offset);
-        offset += 2;
-        ans.data = data.subarray(offset, offset+rdlen);
-        offset += rdlen;
-        dns.answers.push(ans);
-    }
-    o.dns = dns;
-}
-
-function write_dns(spec, out) {
-    const view = out.udp_payload_view;
-    view.setUint16(0, spec.dns.id);
-    view.setUint16(2, spec.dns.flags);
-    view.setUint16(4, spec.dns.questions.length);
-    view.setUint16(6, spec.dns.answers.length);
-
-    let offset = 12;
-    for(let i = 0; i < spec.dns.questions.length; ++i) {
-        let q = spec.dns.questions[i];
-        for(let s of q.name) {
-            const n_written = view_set_string(offset + 1, s, view, out);
-            view.setUint8(offset, n_written);
-            offset += 1 + n_written;
-        }
-        view.setUint16(offset, q.type);
-        offset += 2;
-        view.setUint16(offset, q.class);
-        offset += 2;
-    }
-
-    function write_reply(a) {
-        for(let s of a.name) {
-            const n_written = view_set_string(offset + 1, s, view, out);
-            view.setUint8(offset, n_written);
-            offset += 1 + n_written;
-        }
-        view.setUint16(offset, a.type);
-        offset += 2;
-        view.setUint16(offset, a.class);
-        offset += 2;
-        view.setUint32(offset, a.ttl);
-        offset += 4;
-        view.setUint16(offset, a.data.length);
-        offset += 2;
-        offset += view_set_array(offset, a.data, view, out);
-    }
-
-    for(let i = 0; i < spec.dns.answers.length; ++i) {
-        let a = spec.dns.answers[i];
-        write_reply(a);
-    }
-
-    return offset;
-}
-
-function parse_dhcp(data, o) {
-    let view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    let bootpo  = data.subarray(44,44+192);
-    let dhcp = {
-        op:  view.getUint8(0),
-        htype: view.getUint8(1),
-        hlen: view.getUint8(2),
-        hops: view.getUint8(3),
-        xid: view.getUint32(4),
-        secs: view.getUint16(8),
-        flags: view.getUint16(10),
-        ciaddr: view.getUint32(12),
-        yiaddr: view.getUint32(16),
-        siaddr: view.getUint32(20),
-        giaddr: view.getUint32(24),
-        chaddr: data.subarray(28,28+16),
-        magic: view.getUint32(236),
-        options: [],
-    };
-
-    let options = data.subarray(240);
-    for(let i = 0; i < options.length; ++i) {
-        let start = i;
-        let op = options[i];
-        if(op === 0) continue;
-        ++i;
-        let len = options[i];
-        i += len;
-        dhcp.options.push(options.subarray(start, start + len + 2));
-    }
-
-    o.dhcp = dhcp;
-    o.dhcp_options = dhcp.options;
-}
-
-function write_dhcp(spec, out) {
-    const view = out.udp_payload_view;
-    view.setUint8(0, spec.dhcp.op);
-    view.setUint8(1, spec.dhcp.htype);
-    view.setUint8(2, spec.dhcp.hlen);
-    view.setUint8(3, spec.dhcp.hops);
-    view.setUint32(4, spec.dhcp.xid);
-    view.setUint16(8, spec.dhcp.secs);
-    view.setUint16(10, spec.dhcp.flags);
-    view.setUint32(12, spec.dhcp.ciaddr);
-    view.setUint32(16, spec.dhcp.yiaddr);
-    view.setUint32(20, spec.dhcp.siaddr);
-    view.setUint32(24, spec.dhcp.giaddr);
-    view_set_array(28, spec.dhcp.chaddr, view, out);
-
-    view.setUint32(236, DHCP_MAGIC_COOKIE);
-
-    let offset = 240;
-    for(let o of spec.dhcp.options) {
-        offset += view_set_array(offset, o, view, out);
-    }
-    return offset;
-}
-
-function parse_ntp(data, o) {
-    let view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    o.ntp = {
-        flags: view.getUint8(0),
-        stratum: view.getUint8(1),
-        poll: view.getUint8(2),
-        precision: view.getUint8(3),
-        root_delay: view.getUint32(4),
-        root_disp: view.getUint32(8),
-        ref_id: view.getUint32(12),
-        ref_ts_i: view.getUint32(16),
-        ref_ts_f: view.getUint32(20),
-        ori_ts_i: view.getUint32(24),
-        ori_ts_f: view.getUint32(28),
-        rec_ts_i: view.getUint32(32),
-        rec_ts_f: view.getUint32(36),
-        trans_ts_i: view.getUint32(40),
-        trans_ts_f: view.getUint32(44),
-    };
-}
-
-function write_ntp(spec, out) {
-    const view = out.udp_payload_view;
-    view.setUint8(0, spec.ntp.flags);
-    view.setUint8(1, spec.ntp.stratum);
-    view.setUint8(2, spec.ntp.poll);
-    view.setUint8(3, spec.ntp.precision);
-    view.setUint32(4, spec.ntp.root_delay);
-    view.setUint32(8, spec.ntp.root_disp);
-    view.setUint32(12, spec.ntp.ref_id);
-    view.setUint32(16, spec.ntp.ref_ts_i);
-    view.setUint32(20, spec.ntp.ref_ts_f);
-    view.setUint32(24, spec.ntp.ori_ts_i);
-    view.setUint32(28, spec.ntp.ori_ts_f);
-    view.setUint32(32, spec.ntp.rec_ts_i);
-    view.setUint32(36, spec.ntp.rec_ts_f);
-    view.setUint32(40, spec.ntp.trans_ts_i);
-    view.setUint32(44, spec.ntp.trans_ts_f);
-    return 48;
 }
 
 function parse_tcp(data, o) {
@@ -1414,67 +929,3 @@ TCPConnection.prototype.pump = function() {
         this.pending = true;
     }
 };
-
-
-function arp_whohas(packet, adapter) {
-    let packet_subnet = iptolong(packet.arp.tpa) & 0xFFFFFF00;
-    let router_subnet = iptolong(adapter.router_ip) & 0xFFFFFF00;
-
-    if(!adapter.masquerade) {
-        if(packet_subnet !== router_subnet) {
-            return;
-        }
-    }
-
-    if(packet_subnet === router_subnet) {
-        // Ignore the DHCP client area
-        if(packet.arp.tpa[3] > 99) return;
-    }
-
-    // Reply to ARP Whohas
-    let reply = {};
-    reply.eth = { ethertype: ETHERTYPE_ARP, src: adapter.router_mac, dest: packet.eth.src };
-    reply.arp = {
-        htype: 1,
-        ptype: ETHERTYPE_IPV4,
-        oper: 2,
-        sha: adapter.router_mac,
-        spa: packet.arp.tpa,
-        tha: packet.eth.src,
-        tpa: packet.arp.spa
-    };
-    adapter.receive(make_packet(adapter.eth_encoder_buf, reply));
-}
-
-function handle_fake_ping(packet, adapter) {
-    let reply = {};
-    reply.eth = { ethertype: ETHERTYPE_IPV4, src: adapter.router_mac, dest: packet.eth.src };
-    reply.ipv4 = {
-        proto: IPV4_PROTO_ICMP,
-        src: packet.ipv4.dest,
-        dest: packet.ipv4.src,
-    };
-    reply.icmp = {
-        type: 0,
-        code: packet.icmp.code,
-        data: packet.icmp.data
-    };
-    adapter.receive(make_packet(adapter.eth_encoder_buf, reply));
-}
-
-function handle_udp_echo(packet, adapter) {
-    // UDP Echo Server
-    let reply = {};
-    reply.eth = { ethertype: ETHERTYPE_IPV4, src: adapter.router_mac, dest: packet.eth.src };
-    reply.ipv4 = {
-        proto: IPV4_PROTO_UDP,
-        src: packet.ipv4.dest,
-        dest: packet.ipv4.src,
-    };
-    reply.udp = {
-        sport: packet.udp.dport,
-        dport: packet.udp.sport,
-        data: new TextEncoder().encode(packet.udp.data_s)
-    };
-    adapter.receive(make_packet(adapter.eth_encoder_buf, reply));
-}

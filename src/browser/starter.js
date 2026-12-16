@@ -348,6 +348,8 @@ V86.prototype.continue_init = async function(emulator, options)
         }
     };
     this.network_adapters = net_devices.map(create_network_adapter).filter(a => a);
+    // (the network adapters' stateless services are the core's: src/rust/net.rs)
+    for(const adapter of this.network_adapters) adapter.net_core = emulator.cpu.wm.exports;
     this.network_adapter = this.network_adapters[0] || null;
 
     // Enable unconditionally, so that state images don't miss hardware

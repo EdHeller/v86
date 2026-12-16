@@ -785,3 +785,11 @@ Progress (branch `Vibe-Claude-rust-only`):
   ide.js copies the cached MBR in). floppy.js's unused seek and chs2lba removed (the core's are used). Checked:
   234 floppy cases (6 drive types x 39 sizes) and 8 hard disk images (no MBR, MBR geometries giving each translation,
   msdos622.img): formats, geometry and CMOS identical to Vibe-Claude-rust; suites passed.
+- 2026-12-16 The emulated network's stateless services are the core's (src/rust/net.rs: frames parsed there; ARP for
+  the router's subnet, ping, DHCP, NTP, static DNS and the UDP echo port answered there). fake_network.js keeps TCP
+  and DNS over HTTPS (fetch; its answer's frame: net_udp_reply), about 530 lines fewer. The adapters get the core's
+  exports from starter.js (net_core). Checked: 9120 frames (ARP, ping, DHCP, NTP at a fixed clock, DNS with invalid
+  UTF-8 and BOM labels, UDP echo, 3000 fuzzed, x3 settings: masquerade off, MTU 576) give the same replies as
+  Vibe-Claude-rust's fake_network.js, byte for byte; tests/devices/fetch_network.js and fetch_network_post.js pass;
+  buildroot DHCP and pings over ne2k, virtio-net and both; suites passed (js/jit64_mask failed once under the
+  parallel load again, 3/3 alone). Not run: the wisp adapter (no server here), DoH against a live server.

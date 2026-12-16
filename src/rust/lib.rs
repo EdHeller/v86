@@ -7,6 +7,7 @@ mod paging;
 pub mod cpu;
 
 pub mod js_api;
+pub mod net;
 pub mod profiler;
 
 mod analysis;
