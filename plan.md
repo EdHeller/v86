@@ -637,3 +637,38 @@ kit's sequence, 4 rounds, against simd: no level separable from noise (rounds sp
 medians mvp -2..-6 %, generic -4..+17 %, tail calls -8..+10 %, relaxed SIMD -3..+5 %, bleeding-edge -6..0 %. The time
 goes to the JIT's generated code, which these flags do not change. The default stays (simd); the fallback core
 stays generic. Rust 1.97 -> 1.100.1 builds and boots unchanged.
+
+## Plan: v86 in Rust only (branches `Vibe-Claude-rust-only`, `Vibe-Claude-rust-only-v86api`), 2026-12-16
+
+Goal (the user's): all code in Rust; the page's buttons call functions exported from Rust. The browser's own APIs
+(canvas, events, WebSocket, fetch, audio) need JavaScript between them and WebAssembly: wasm-bindgen generates it
+from the Rust code (accepted). `Vibe-Claude-rust-only` gets a new small API (start(config), save_state(),
+load_state(), send keys/text, serial...); `Vibe-Claude-rust-only-v86api` the same work with a V86 class in Rust
+with today's options, methods and events (src/browser/starter.js), so existing pages run unchanged.
+
+What is JavaScript now (the x86 path, static imports of src/main.js): 77 files, 41 922 lines; the whole tree has
+177 files, 162 561 lines (ARM, the WebGPU GL bridges, virtio-gpu, VMware SVGA, TPM, USB...). The core's boundary:
+36 imported functions (port and MMIO callbacks into the JS device halves, ide/floppy/virtio/usb/sb16/hda events,
+ne2k_send, codegen_finalize and jit_clear_func for the JIT, microtick, get_rand_int, console_log), 1108 exports.
+
+Architecture:
+- the core crate (src/rust, as now) takes everything that does not touch the browser: the device halves
+  (DMA transfers, IDE/floppy/virtio/ne2k data paths, the USB and HD Audio front parts), lib/9p.js and
+  lib/filesystem.js, the user-space network stack (fake_network.js), state.js, kernel.js and elf.js,
+  acpi_tables.js, bus.js; its imports shrink to the clock, randomness, logging and the JIT's module hand-off.
+- a new front-end crate (wasm-bindgen, web-sys, js-sys) loads the files, instantiates the core and the JIT's
+  modules, draws the screen into the canvas, takes keyboard and mouse, serial, the network sockets
+  (WebSocket/fetch/wisp), sound, and exports the page API. Two modules: the core's build (imported table the JIT
+  fills, the parallel build's shared memory) stays as it is; the calls between them are few per frame.
+
+Order (each step keeps the emulator working on the old path and is tested: tests/x64, nasm --force-jit, tests/api,
+a boot):
+1. the front-end crate: wasm-bindgen build, the core instantiated from Rust, buildroot booted to a serial console in
+   headless Chromium (the devices still in JS are stubs until they move)
+2. the screen (VGA text and graphics into a canvas), keyboard, mouse
+3. the device halves into the core, one by one: DMA, floppy, IDE (CD-ROM/disk images, async loading), ne2k and
+   virtio-net, virtio-blk/console/balloon/rng/input/snd, SB16 and HD Audio, USB
+4. networking: the stack (fake_network.js) into the core; WebSocket/fetch/wisp in the front end
+5. 9p (lib/9p.js, lib/filesystem.js) into the core, the filesystem option
+6. state save/restore in Rust
+7. the page API, vm.html/index.html switched; then the V86-compatible branch
