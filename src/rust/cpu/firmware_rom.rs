@@ -6,11 +6,12 @@
 use crate::cpu::memory;
 
 const VGA_ROM_BASE: u32 = 0xFEB0_0000;
-const VGA_ROM_END: u32 = 0xFEC0_0000;
 const BIOS_ALIAS_BASE: u32 = 0xFFF0_0000;
 
 static mut VGA_ROM: Vec<u8> = Vec::new();
-static mut HAVE_VGA_ROM: bool = false;
+/// the end of the ROM's bytes (VGA_ROM_BASE: none). Only those: the rest of the MB JavaScript registers is where
+/// devices put their memory BARs (virtio-gpu's capabilities at 0xFEBC0000), whose blocks replace that registration
+static mut VGA_ROM_END: u32 = VGA_ROM_BASE;
 static mut HAVE_BIOS_ALIAS: bool = false;
 
 /// Room for the VGA option ROM's bytes (then served at 0xFEB00000)
@@ -19,7 +20,7 @@ static mut HAVE_BIOS_ALIAS: bool = false;
 pub unsafe fn firmware_vga_rom_buffer(length: u32) -> u32 {
     VGA_ROM.clear();
     VGA_ROM.resize(length as usize, 0);
-    HAVE_VGA_ROM = true;
+    VGA_ROM_END = VGA_ROM_BASE + length.min(0x10_0000);
     VGA_ROM.as_mut_ptr() as u32
 }
 
@@ -30,7 +31,7 @@ pub unsafe fn firmware_bios_alias() { HAVE_BIOS_ALIAS = true; }
 #[inline(always)]
 pub unsafe fn serves(addr: u32) -> bool {
     addr >= VGA_ROM_BASE
-        && (addr >= BIOS_ALIAS_BASE && HAVE_BIOS_ALIAS || addr < VGA_ROM_END && HAVE_VGA_ROM)
+        && (addr >= BIOS_ALIAS_BASE && HAVE_BIOS_ALIAS || addr < VGA_ROM_END)
 }
 
 #[allow(static_mut_refs)]

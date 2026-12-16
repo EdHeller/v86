@@ -763,3 +763,8 @@ Progress (branch `Vibe-Claude-rust-only`):
   handlers, the data port, the receive ring); it keeps the bus, the MAC translation and the snapshot format on the
   core's fields. Checked: buildroot with net_devices [ne2k] and [virtio, ne2k] on the fetch adapter: DHCP, 3/3 pings
   and the card's interrupts, before and after a snapshot round trip, as on Vibe-Claude-rust; suites passed.
+- 2026-12-16 Fix: the core's VGA option ROM (firmware_rom.rs, since 36bd334f on Vibe-Claude-rust) answered the whole
+  MB from 0xFEB00000, so a memory BAR placed there read 0: virtio-gpu's capabilities at 0xFEBC0000, whose driver then
+  saw no VIRTIO_F_VERSION_1 and failed (tests/virtio_gpu.mjs failed on Vibe-Claude-rust too). It answers the ROM's
+  bytes only now. Checked: tests/virtio_gpu.mjs ok (x86_64, 1024x768 console); tests/q35.mjs ok (the IOAPIC route
+  of the Q35 step, Alpine downloaded now); tests/graphics_adapter.mjs (vmware_svga) fb0 1280x800; suites passed.
