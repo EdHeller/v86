@@ -999,6 +999,14 @@ pub struct Svga {
     offset_y: i32,
     /// the screen's current width (vga.js set_size_graphical writes it): the virtual width register reads it
     screen_width: i32,
+    /// the rest of the screen's graphical size (set_size_graphical writes it too)
+    screen_height: i32,
+    virtual_width: i32,
+    virtual_height: i32,
+    /// the start address as of the last vertical retrace (what the layers show)
+    start_address_latched: i32,
+    /// vga_update_size's answer: text columns and rows, or width, height, virtual width, virtual height, bpp
+    size: [i32; 5],
 }
 
 static mut SVGA: Svga = Svga {
@@ -1012,6 +1020,11 @@ static mut SVGA: Svga = Svga {
     offset_x: 0,
     offset_y: 0,
     screen_width: 0,
+    screen_height: 0,
+    virtual_width: 0,
+    virtual_height: 0,
+    start_address_latched: 0,
+    size: [0; 5],
 };
 
 #[allow(static_mut_refs)]
@@ -1139,4 +1152,205 @@ pub unsafe fn banked_read8(addr: u32) -> i32 {
 }
 pub unsafe fn banked_write8(addr: u32, value: i32) {
     super::memory::write8((addr - 0xA0000 | svga().bank_offset as u32).wrapping_add(super::memory::VGA_LFB_ADDRESS), value)
+}
+
+// The display's layout from the registers (what vga.js update_vga_size, update_layers and update_vertical_retrace
+// computed): the screen's size, and the layers that place the frame buffer's rows on the screen
+
+/// The bytes of display memory per line
+fn bytes_per_line() -> i32 {
+    let r = regs();
+    let mut bytes = r.offset_register << 2;
+    if r.underline_location_register & 0x40 != 0 {
+        bytes <<= 1;
+    }
+    else if r.crtc_mode & 0x40 != 0 {
+        bytes >>= 1;
+    }
+    bytes
+}
+
+/// The shift from a display address to a pixel number
+fn addr_shift_count() -> i32 {
+    let r = regs();
+    // in multiples of 0x40: word mode 2 (2 bytes per dot clock), byte mode 3, doubleword mode 1, one less with 8-bit PEL
+    let mut count = 0x80;
+    count += !r.underline_location_register & r.crtc_mode & 0x40;
+    count -= r.underline_location_register & 0x40;
+    count -= r.attribute_mode & 0x40;
+    count >> 6
+}
+
+/// The pixel number of a display address (the substituted address bits 13 and 14 undone)
+fn addr_to_pixel(addr: i32) -> i32 {
+    let r = regs();
+    let shift = addr_shift_count();
+    if !r.crtc_mode & 3 != 0 {
+        let vw = svga().virtual_width;
+        let mut pixel = addr.wrapping_sub(r.start_address);
+        pixel &= r.crtc_mode << 13 | !0x6000;
+        pixel = pixel.wrapping_shl(shift as u32);
+        if vw == 0 {
+            return 0;
+        }
+        let mut row = pixel / vw;
+        let col = pixel % vw;
+        match r.crtc_mode & 3 {
+            // alternating rows by bit 13 (maximum scan line 1)
+            2 => row = row << 1 | addr >> 13 & 1,
+            // alternating rows by bit 14 (maximum scan line 3)
+            1 => row = row << 1 | addr >> 14 & 1,
+            // rows in turn by bits 13 and 14 (maximum scan line 3)
+            _ => row = row << 2 | addr >> 13 & 3,
+        }
+        row.wrapping_mul(vw).wrapping_add(col).wrapping_add(r.start_address.wrapping_shl(shift as u32))
+    }
+    else {
+        addr.wrapping_shl(shift as u32)
+    }
+}
+
+/// The screen row of a scan line
+fn scan_line_to_screen_row(mut scan_line: i32) -> i32 {
+    let r = regs();
+    // double scanning: the row scan counter's clock halved
+    if r.max_scan_line & 0x80 != 0 {
+        scan_line >>= 1;
+    }
+    // the scan lines per character row: the repeats of each line in graphical modes
+    let repeat = 1 + (r.max_scan_line & 0x1F);
+    scan_line = (scan_line + repeat - 1) / repeat;
+    // the odd/even row scan counter and the substituted bit 14 (maximum scan line 2 or 4)
+    if r.crtc_mode & 1 == 0 {
+        scan_line <<= 1;
+    }
+    if r.crtc_mode & 2 == 0 {
+        scan_line <<= 1;
+    }
+    scan_line
+}
+
+/// The screen's size from the registers: 0 no change (SVGA, or not set up yet), 1 text (columns and rows in the
+/// size fields), 2 graphical (width, height, virtual width, virtual height, bpp there)
+#[no_mangle]
+pub unsafe fn vga_update_size() -> i32 {
+    let r = regs();
+    let v = vga();
+    let s = svga();
+    if v.svga_enabled != 0 {
+        return 0;
+    }
+    let horizontal_characters = (1 + r.horizontal_display_enable_end).min(r.horizontal_blank_start);
+    let mut vertical_scans = (1 + r.vertical_display_enable_end).min(r.vertical_blank_start);
+    if horizontal_characters == 0 || vertical_scans == 0 {
+        // (registers not set up yet)
+        return 0;
+    }
+    if v.graphical_mode != 0 {
+        let mut width = horizontal_characters << 3;
+        // 8 pixels per character clock whatever the addressing (4 with 8-bit PEL width)
+        let mut virtual_width = r.offset_register << 4;
+        let mut bpp = 4;
+        if r.attribute_mode & 0x40 != 0 {
+            width >>= 1;
+            virtual_width >>= 1;
+            bpp = 8;
+        }
+        else if r.attribute_mode & 2 != 0 {
+            bpp = 1;
+        }
+        let height = scan_line_to_screen_row(vertical_scans);
+        // the virtual height: the rows of the first host memory space's size (the start address can show what was
+        // drawn past the current window: Windows 98's start screen)
+        let available = 0x20000;
+        let line = bytes_per_line();
+        let virtual_height = if line != 0 { (available + line - 1) / line } else { height };
+        s.size = [width, height, virtual_width, virtual_height, bpp];
+        2
+    }
+    else {
+        if r.max_scan_line & 0x80 != 0 {
+            // double scanning: half the scan lines repeat
+            vertical_scans >>= 1;
+        }
+        let rows = vertical_scans / (1 + (r.max_scan_line & 0x1F));
+        if rows == 0 {
+            return 0;
+        }
+        s.size[0] = horizontal_characters;
+        s.size[1] = rows;
+        1
+    }
+}
+
+static mut LAYERS: Vec<i32> = Vec::new();
+
+/// The layers from the registers: -1 none (SVGA), -2 no change (no size yet), -3 none and the screen cleared (palette
+/// source off or the screen disabled), else their count, 5 numbers each at vga_layers_addr: screen x, screen y,
+/// buffer y, buffer width, buffer height (buffer x is 0)
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub unsafe fn vga_update_layers() -> i32 {
+    let r = regs();
+    let s = svga();
+    if vga().svga_enabled != 0 {
+        return -1;
+    }
+    if s.virtual_width == 0 || s.screen_width == 0 {
+        return -2;
+    }
+    if r.palette_source == 0 || r.clocking_mode & 0x20 != 0 {
+        // http://www.phatcode.net/res/224/files/html/ch29/29-05.html#Heading6, http://www.osdever.net/FreeVGA/vga/seqreg.htm#01
+        return -3;
+    }
+    let layers = &mut LAYERS;
+    layers.clear();
+    let vw = s.virtual_width;
+    let mut pixel_panning = r.horizontal_panning;
+    if r.attribute_mode & 0x40 != 0 {
+        pixel_panning >>= 1;
+    }
+    let byte_panning = r.preset_row_scan >> 5 & 3;
+    let pixel_addr_start = addr_to_pixel(s.start_address_latched.wrapping_add(byte_panning));
+    let start_buffer_row = pixel_addr_start / vw;
+    let start_buffer_col = pixel_addr_start % vw + pixel_panning;
+    let split_screen_row = scan_line_to_screen_row(1 + r.line_compare).min(s.screen_height);
+    let split_buffer_height = s.screen_height - split_screen_row;
+
+    let (mut x, mut y) = (-start_buffer_col as i64, 0);
+    while x < s.screen_width as i64 {
+        layers.extend_from_slice(&[x as i32, 0, start_buffer_row + y, vw, split_screen_row]);
+        x += vw as i64;
+        y += 1;
+    }
+    let mut start_split_col = 0;
+    if r.attribute_mode & 0x20 == 0 {
+        // pixel panning mode: the lower split screen pans too
+        start_split_col = addr_to_pixel(byte_panning) + pixel_panning;
+    }
+    let (mut x, mut y) = (-start_split_col as i64, 0);
+    while x < s.screen_width as i64 {
+        layers.extend_from_slice(&[x as i32, split_screen_row, y, vw, split_buffer_height]);
+        x += vw as i64;
+        y += 1;
+    }
+    (layers.len() / 5) as i32
+}
+
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub unsafe fn vga_layers_addr() -> u32 { LAYERS.as_ptr() as u32 }
+
+/// The vertical retrace: the status bit, and the start address latched. Whether the latched one changed (the layers
+/// then follow)
+#[no_mangle]
+pub unsafe fn vga_vertical_retrace() -> bool {
+    let r = regs();
+    let s = svga();
+    r.port_3da_value |= 8;
+    if s.start_address_latched != r.start_address {
+        s.start_address_latched = r.start_address;
+        return true;
+    }
+    false
 }

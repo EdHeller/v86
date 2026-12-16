@@ -524,6 +524,10 @@ CPU.prototype.wasm_patch = function()
     this.get_svga_addr = get_import("get_svga_addr");
     this.dispi_port_read = get_import("dispi_port_read");
     this.dispi_port_write = get_import("dispi_port_write");
+    this.vga_update_size = get_import("vga_update_size");
+    this.vga_update_layers = get_import("vga_update_layers");
+    this.vga_layers_addr = get_import("vga_layers_addr");
+    this.vga_vertical_retrace = get_import("vga_vertical_retrace");
 
     this.virtio_chain_addr = get_import("virtio_chain_addr");
     this.virtio_read_chain = get_import("virtio_read_chain");

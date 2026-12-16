@@ -73,8 +73,11 @@ const VGA_REG_FIELDS = [
 // struct Svga in src/rust/cpu/vga_legacy.rs: the Bochs VBE (dispi) registers, whose ports the core answers
 const VGA_SVGA_FIELDS = [
     "dispi_index", "svga_version", "svga_width", "svga_height", "svga_bpp", "svga_bank_offset", "svga_offset",
-    "svga_offset_x", "svga_offset_y", "screen_width",
+    "svga_offset_x", "svga_offset_y", "screen_width", "screen_height", "virtual_width", "virtual_height",
+    "start_address_latched",
 ];
+// (then vga_update_size's answer)
+const VGA_SVGA_SIZE = 14;
 const VGA_REG_EVENTS = 32;
 const VGA_EVENT_REDRAW = 1, VGA_EVENT_REPLOT = 2, VGA_EVENT_CURSOR = 4, VGA_EVENT_CURSOR_SCANLINE = 8,
     VGA_EVENT_SIZE = 16, VGA_EVENT_LAYERS = 32, VGA_EVENT_MODE = 64, VGA_EVENT_FONT = 128, VGA_EVENT_FONT_PLANE = 256,
@@ -1380,80 +1383,19 @@ VGAScreen.prototype.set_size_graphical = function(width, height, virtual_width, 
 
 VGAScreen.prototype.update_vga_size = function()
 {
-    if(this.svga_enabled)
+    // (the size from the registers is the core's: src/rust/cpu/vga_legacy.rs vga_update_size)
+    const kind = this.cpu.vga_update_size();
+    if(!kind) return;
+    const size = new Int32Array(this.cpu.wasm_memory.buffer, this.cpu.get_svga_addr() + 4 * VGA_SVGA_SIZE, 5);
+    if(kind === 1)
     {
-        return;
-    }
-
-    var horizontal_characters = Math.min(1 + this.horizontal_display_enable_end,
-        this.horizontal_blank_start);
-    var vertical_scans = Math.min(1 + this.vertical_display_enable_end,
-        this.vertical_blank_start);
-
-    if(!horizontal_characters || !vertical_scans)
-    {
-        // Don't update if width or height is zero.
-        // These happen when registers are not fully configured yet.
-        return;
-    }
-
-    if(this.graphical_mode)
-    {
-        var screen_width = horizontal_characters << 3;
-
-        // Offset is half the number of bytes/words/dwords (depending on clocking mode)
-        // of display memory that each logical line occupies.
-        // However, the number of pixels latched, regardless of addressing mode,
-        // should always 8 pixels per character clock (except for 8 bit PEL width, in which
-        // case 4 pixels).
-        var virtual_width = this.offset_register << 4;
-        var bpp = 4;
-
-        // Pixel Width / PEL Width / Clock Select
-        if(this.attribute_mode & 0x40)
-        {
-            screen_width >>>= 1;
-            virtual_width >>>= 1;
-            bpp = 8;
-        }
-        else if(this.attribute_mode & 0x2)
-        {
-            bpp = 1;
-        }
-
-        var screen_height = this.scan_line_to_screen_row(vertical_scans);
-
-        // The virtual buffer height is however many rows of data that can fit.
-        // Previously drawn graphics outside of current memory address space can
-        // still be drawn by setting start_address. The address at
-        // VGA_HOST_MEMORY_SPACE_START[memory_space_select] is mapped to the first
-        // byte of the frame buffer. Verified on some hardware.
-        // Depended on by: Windows 98 start screen
-        var available_bytes = VGA_HOST_MEMORY_SPACE_SIZE[0];
-
-        const bytes_per_line = this.vga_bytes_per_line();
-        const virtual_height = bytes_per_line ? Math.ceil(available_bytes / bytes_per_line) : screen_height;
-
-        this.set_size_graphical(screen_width, screen_height, virtual_width, virtual_height, bpp);
-
-        this.update_vertical_retrace();
-        this.update_layers();
+        this.set_size_text(size[0], size[1]);
     }
     else
     {
-        if(this.max_scan_line & 0x80)
-        {
-            // Double scanning means that half of those scan lines
-            // are just repeats
-            vertical_scans >>>= 1;
-        }
-
-        var height = vertical_scans / (1 + (this.max_scan_line & 0x1F)) | 0;
-
-        if(horizontal_characters && height)
-        {
-            this.set_size_text(horizontal_characters, height);
-        }
+        this.set_size_graphical(size[0], size[1], size[2], size[3], size[4]);
+        this.update_vertical_retrace();
+        this.update_layers();
     }
 };
 
@@ -1464,90 +1406,44 @@ VGAScreen.prototype.update_layers = function()
         this.text_mode_redraw();
     }
 
-    if(this.svga_enabled)
+    // (the layers from the registers are the core's: src/rust/cpu/vga_legacy.rs vga_update_layers)
+    const count = this.cpu.vga_update_layers();
+    if(count === -2)
     {
-        this.layers = [];
+        // no size yet
         return;
     }
-
-    if(!this.virtual_width || !this.screen_width)
+    this.layers = [];
+    if(count === -3)
     {
-        // Avoid division by zero
-        return;
-    }
-
-    if(!this.palette_source || (this.clocking_mode & 0x20))
-    {
-        // Palette source and screen disable bits = draw nothing
-        // See http://www.phatcode.net/res/224/files/html/ch29/29-05.html#Heading6
-        // and http://www.osdever.net/FreeVGA/vga/seqreg.htm#01
-        this.layers = [];
+        // palette source off or the screen disabled: nothing drawn
         this.screen.clear_screen();
         return;
     }
-
-    var start_addr = this.start_address_latched;
-
-    var pixel_panning = this.horizontal_panning;
-    if(this.attribute_mode & 0x40)
+    if(count < 0)
     {
-        pixel_panning >>>= 1;
+        return;
     }
-
-    var byte_panning = this.preset_row_scan >> 5 & 0x3;
-    var pixel_addr_start = this.vga_addr_to_pixel(start_addr + byte_panning);
-
-    var start_buffer_row = pixel_addr_start / this.virtual_width | 0;
-    var start_buffer_col = pixel_addr_start % this.virtual_width + pixel_panning;
-
-    var split_screen_row = this.scan_line_to_screen_row(1 + this.line_compare);
-    split_screen_row = Math.min(split_screen_row, this.screen_height);
-
-    var split_buffer_height = this.screen_height - split_screen_row;
-
-    this.layers = [];
-
-    for(var x = -start_buffer_col, y = 0; x < this.screen_width; x += this.virtual_width, y++)
+    const numbers = new Int32Array(this.cpu.wasm_memory.buffer, this.cpu.vga_layers_addr(), 5 * count);
+    for(let i = 0; i < 5 * count; i += 5)
     {
         this.layers.push({
             image_data: this.image_data,
-            screen_x: x,
-            screen_y: 0,
+            screen_x: numbers[i],
+            screen_y: numbers[i + 1],
             buffer_x: 0,
-            buffer_y: start_buffer_row + y,
-            buffer_width: this.virtual_width,
-            buffer_height: split_screen_row,
-        });
-    }
-
-    var start_split_col = 0;
-    if(!(this.attribute_mode & 0x20))
-    {
-        // Pixel panning mode. Allow panning for the lower split screen
-        start_split_col = this.vga_addr_to_pixel(byte_panning) + pixel_panning;
-    }
-
-    for(var x = -start_split_col, y = 0; x < this.screen_width; x += this.virtual_width, y++)
-    {
-        this.layers.push({
-            image_data: this.image_data,
-            screen_x: x,
-            screen_y: split_screen_row,
-            buffer_x: 0,
-            buffer_y: y,
-            buffer_width: this.virtual_width,
-            buffer_height: split_buffer_height,
+            buffer_y: numbers[i + 2],
+            buffer_width: numbers[i + 3],
+            buffer_height: numbers[i + 4],
         });
     }
 };
 
 VGAScreen.prototype.update_vertical_retrace = function()
 {
-    // Emulate behaviour during VSync/VRetrace
-    this.port_3DA_value |= 0x8;
-    if(this.start_address_latched !== this.start_address)
+    // (the status bit and the latched start address: the core's)
+    if(this.cpu.vga_vertical_retrace())
     {
-        this.start_address_latched = this.start_address;
         this.update_layers();
     }
 };

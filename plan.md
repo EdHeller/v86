@@ -710,3 +710,12 @@ Progress (branch `Vibe-Claude-rust-only`):
   reaches the display as the event SVGA_SIZE (set_size_graphical) in sync_from_core. tools/profile --check-draw
   syncs before it compares (a mark in the slice of a mode set otherwise sees the old size). VGA modes A-F: 0 pixels
   differ, the same hashes as Vibe-Claude-rust. Left: 4 the display description in the core, 5 the drawing.
+- 2026-12-16 VGA sub-step 4: the display's layout is the core's: vga_update_size (text columns and rows, or the
+  graphical size, virtual size and bpp), vga_update_layers (the layers from start address, byte and pixel panning, split
+  line, blanking) and vga_vertical_retrace (status bit, latched start address); the screen and virtual sizes and the
+  latched start address are fields of the core's struct Svga. vga.js keeps the screen adapter calls (set_size_text,
+  set_size_graphical, the layer objects with its image_data, text_mode_redraw). tests/devices/vga_modes.asm got a mark
+  G (mode 12h panned with a split screen: four layers). Checked by a dump of sizes and layers at each mark (identical to
+  Vibe-Claude-rust) and the check-draw (G 0 pixels differ, 41749dc5/947fe728 as on Vibe-Claude-rust). One suite run had
+  tests/x64 js/jit64_mask fail while a baseline profile ran beside it; alone it passed 3/3 and the x64 suite again 106
+  ok. Left: the text cells, cursor and fonts (still in vga.js), then the drawing.
