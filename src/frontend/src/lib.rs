@@ -14,6 +14,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
 mod floppy;
+mod ide;
 mod input;
 mod screen;
 
@@ -42,6 +43,8 @@ struct Core {
     vga_bios: Vec<u8>,
     /// the floppy disks' images (src/frontend/src/floppy.rs)
     floppies: RefCell<[Vec<u8>; 2]>,
+    /// the IDE drives (src/frontend/src/ide.rs), by channel and drive
+    ide_drives: RefCell<[[ide::Drive; 2]; 2]>,
 }
 
 impl Core {
@@ -113,6 +116,9 @@ pub struct Machine {
     /// the keys pressed (scan codes) and whether the mouse controller has the rest of a movement to send
     keys_down: Vec<u16>,
     mouse_pending: bool,
+    /// send_text's keys still to type (each key's scan codes), and when the next one is due
+    typing: std::collections::VecDeque<Vec<u8>>,
+    next_key: f64,
 }
 
 #[wasm_bindgen]
@@ -155,9 +161,11 @@ impl Machine {
         };
         *shared.borrow_mut() = Some(Core { exports: exports.clone(), memory, table, jit_imports,
             bios: bytes("bios"), vga_bios: bytes("vga_bios"),
-            floppies: RefCell::new([Vec::new(), Vec::new()]) });
+            floppies: RefCell::new([Vec::new(), Vec::new()]),
+            ide_drives: RefCell::new(Default::default()) });
 
-        let mut machine = Machine { core: shared, _imports: closures, serial: Vec::new(), display: screen::Display::new(), keys_down: Vec::new(), mouse_pending: false };
+        let mut machine = Machine { core: shared, _imports: closures, serial: Vec::new(), display: screen::Display::new(), keys_down: Vec::new(), mouse_pending: false,
+            typing: Default::default(), next_key: 0.0 };
         machine.setup(&config)?;
         Ok(machine)
     }
@@ -169,6 +177,10 @@ impl Machine {
         self.drain_serial();
         self.sync_screen();
         self.flush_mouse();
+        if self.type_next() {
+            // (back soon for the next key)
+            return t.min(TYPING_INTERVAL_MS);
+        }
         t
     }
 
@@ -179,18 +191,19 @@ impl Machine {
         }
     }
 
-    /// Text typed on a US keyboard: each character's key pressed and released (with shift where it needs it).
-    /// Characters without a key are skipped.
-    pub fn send_text(&self, text: &str) {
+    /// Text typed on a US keyboard: each character's key pressed and released (with shift where it needs it), one
+    /// key every few milliseconds, as a person types (the BIOS's keyboard buffer holds 15 keys). Characters without
+    /// a key are skipped.
+    pub fn send_text(&mut self, text: &str) {
         for c in text.chars() {
             if let Some((code, shift)) = screen::scancode(c) {
-                if shift {
-                    self.send_scancodes(&[screen::LEFT_SHIFT]);
+                let key = if shift {
+                    vec![screen::LEFT_SHIFT, code, code | 0x80, screen::LEFT_SHIFT | 0x80]
                 }
-                self.send_scancodes(&[code, code | 0x80]);
-                if shift {
-                    self.send_scancodes(&[screen::LEFT_SHIFT | 0x80]);
-                }
+                else {
+                    vec![code, code | 0x80]
+                };
+                self.typing.push_back(key);
             }
         }
     }
@@ -222,7 +235,25 @@ impl Machine {
     }
 }
 
+/// send_text's pace: a key every this many milliseconds
+const TYPING_INTERVAL_MS: f64 = 8.0;
+
 impl Machine {
+    /// The next of send_text's keys when it is due: whether keys are left
+    fn type_next(&mut self) -> bool {
+        if self.typing.is_empty() {
+            return false;
+        }
+        let now = microtick();
+        if now >= self.next_key {
+            if let Some(key) = self.typing.pop_front() {
+                self.send_scancodes(&key);
+            }
+            self.next_key = now + TYPING_INTERVAL_MS;
+        }
+        !self.typing.is_empty()
+    }
+
     fn call(&self, name: &str, args: &[JsValue]) -> JsValue {
         let core = self.core.borrow();
         call(&core.as_ref().unwrap().exports, name, args)
@@ -309,6 +340,8 @@ impl Machine {
         // the floppy controller and its drives, the disks fda and fdb in them
         let image = |name: &str| { let v = get(config, name); if v.is_undefined() || v.is_null() { None } else { Some(Uint8Array::new(&v).to_vec()) } };
         self.core.borrow().as_ref().unwrap().floppy_setup([image("fda"), image("fdb")]);
+        // the IDE controller: hda and hdb, a CD-ROM drive with cdrom
+        self.core.borrow().as_ref().unwrap().ide_setup(image("hda"), image("hdb"), image("cdrom"));
         // the VGA (src/vga.js VGAScreen): its planar memory and register ports, the SVGA memory
         self.call("vga_legacy_init", &[]);
         self.call("vga_regs_init", &[]);
@@ -476,9 +509,30 @@ fn imports(shared: &Shared) -> (Object, Vec<JsValue>) {
 
     // the devices still in JavaScript, absent here
     add("hda_event", Closure::<dyn Fn(i32, i32)>::new(|_, _| {}).into_js_value());
-    add("ide_read", Closure::<dyn Fn(i32, i32, i32, f64, i32)>::new(|_, _, _, _, _| {}).into_js_value());
-    add("ide_write", Closure::<dyn Fn(i32, i32, i32, f64, u32, i32, i32)>::new(|_, _, _, _, _, _, _| {}).into_js_value());
-    add("ide_event", Closure::<dyn Fn(i32, i32, i32)>::new(|_, _, _| {}).into_js_value());
+    {
+        let shared = shared.clone();
+        add("ide_read", Closure::<dyn Fn(i32, i32, i32, f64, f64)>::new(move |channel, drive, id, start, length| {
+            if let Some(core) = shared.borrow().as_ref() {
+                core.ide_read(channel, drive, id, start, length);
+            }
+        }).into_js_value());
+    }
+    {
+        let shared = shared.clone();
+        add("ide_write", Closure::<dyn Fn(i32, i32, i32, f64, u32, i32, i32)>::new(move |channel, drive, id, start, data, length, notify| {
+            if let Some(core) = shared.borrow().as_ref() {
+                core.ide_write(channel, drive, id, start, data, length, notify != 0);
+            }
+        }).into_js_value());
+    }
+    {
+        let shared = shared.clone();
+        add("ide_event", Closure::<dyn Fn(i32, i32, i32)>::new(move |channel, drive, kind| {
+            if let Some(core) = shared.borrow().as_ref() {
+                core.ide_event(channel, drive, kind);
+            }
+        }).into_js_value());
+    }
     {
         let shared = shared.clone();
         add("floppy_io", Closure::<dyn Fn(i32, i32, f64, u32, i32)>::new(move |kind, drive, offset, data, length| {

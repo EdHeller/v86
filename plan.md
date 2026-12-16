@@ -1008,3 +1008,12 @@ Progress (branch `Vibe-Claude-rust-only`):
   tests/frontend/page.mjs: rust.html in headless Chromium boots buildroot to the shell on its screen in 3.0 s and
   runs a command typed with key events. The page's canvas checked with the VGA modes floppy (mode 12h).
   Only the front end changed. Next (task #5): disks (IDE/CD-ROM images), network, then index.html/vm.html on it.
+- 2026-12-16 The Rust front end's IDE drives: new core export pci_add_ide_function (src/rust/cpu/pci.rs: the PIIX3
+  IDE function as src/ide.js registers it); src/frontend/src/ide.rs sets the channels and drives up as src/ide.js
+  does (a hard disk channel with hda/hdb, the CD-ROM drive on the secondary channel), keeps the images and answers
+  the core's ide_read / ide_write / ide_event at once (the core answers every IDE port itself). send_text now types
+  a key every 8 ms (a 16-character DOS line overflowed the BIOS's 15-key buffer). rust.html takes hda, hdb, cdrom.
+  tests/frontend/disks.mjs: linux.iso from the CD-ROM to its shell in 1.7 s and a command; msdos622.img from the
+  hard disk to C:\> in 9.6 s, DIR, a file written and read back. Checked: all wasm builds, buildroot (2.0 s), suites
+  passed (107/1 known, 15659/15659, api, devices, VGA modes), all five front-end tests.
+  Next: network (ne2k / virtio-net and the core's network stack, a WebSocket/fetch relay from the front end).

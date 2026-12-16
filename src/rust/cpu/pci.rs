@@ -81,6 +81,31 @@ pub unsafe fn pci_add_vga_function(vga_memory_size: u32) {
     pci_set_rom(BDF as i32, 0x10000, 0xFEB00000u32 as i32);
 }
 
+/// The PIIX3 IDE function as src/ide.js registers it (00:1e.0, the legacy channels' ports in BAR0-3 for the
+/// channels there are, the bus master registers at `bus_master_base` in BAR4), for a host without src/ide.js (the
+/// Rust front end, src/frontend)
+#[no_mangle]
+pub unsafe fn pci_add_ide_function(has_primary: bool, has_secondary: bool, bus_master_base: i32) {
+    const BDF: usize = 0x1E << 3;
+    let (c0, k0) = if has_primary { (0x1F0, 0x3F6) } else { (0, 0) };
+    let (c1, k1) = if has_secondary { (0x170, 0x376) } else { (0, 0) };
+    let mut space = [0u8; 64];
+    // 8086:7010, I/O and bus master on, class 01.01 prog-if 0x80
+    space[..12].copy_from_slice(&[0x86, 0x80, 0x10, 0x70, 0x05, 0x00, 0xA0, 0x02, 0x00, 0x80, 0x01, 0x01]);
+    for (i, base) in [c0, k0, c1, k1, bus_master_base].into_iter().enumerate() {
+        let bar = (base as u32 & 0xFFFF | 1).to_le_bytes();
+        space[0x10 + 4 * i..0x14 + 4 * i].copy_from_slice(&bar);
+    }
+    space[0x2C..0x30].copy_from_slice(&[0x43, 0x10, 0xD4, 0x82]);
+    space[0x3D] = 0x01;
+    add_plain_function(BDF, &space);
+    // 0x40: IDETIM, both channels' decode enabled (as PIIX3 resets it)
+    pci().spaces[BDF][0x40 >> 2] = 0x8000_8000u32 as i32;
+    for (nr, (present, size)) in [(has_primary, 8), (has_primary, 1), (has_secondary, 8), (has_secondary, 1), (true, 16)].into_iter().enumerate() {
+        pci_set_bar(BDF as i32, nr as i32, if present { size } else { 0 }, false);
+    }
+}
+
 /// The i440FX's own functions (src/pci.js registers them as its devices 0 and 8): 00:00.0 the 82441FX PMC host
 /// bridge, with PAM0 0x10 (the BIOS at 0xF0000 readable from RAM: SeaBIOS's make_bios_writable_intel), and 00:01.0 the
 /// 82371SB PIIX3 ISA bridge
