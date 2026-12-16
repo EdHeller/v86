@@ -696,3 +696,5 @@ Progress (branch `Vibe-Claude-rust-only`):
   imports 36 -> 35; tests/devices/vmware extended with the clipboard both ways and GETTIME). Next: SB16 onto the
   event queue (events widened to [kind, a, b, c]: its volume message has three values; the sb16_event import goes)
   with DMA's unmask hook in the core; then pci.js's BAR moves together with io.js's port table.
+- 2026-12-16 SB16 messages on the event queue (events 24 bytes, a as a double), DMA unmasking in the core (sb16_event
+  import gone: 34 left). Known: devices/hd_audio times out on Vibe-Claude-rust too (not this port's).
