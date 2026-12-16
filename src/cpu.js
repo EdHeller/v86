@@ -491,6 +491,7 @@ CPU.prototype.wasm_patch = function()
     this.svga_allocate_memory = get_import("svga_allocate_memory");
     this.svga_allocate_dest_buffer = get_import("svga_allocate_dest_buffer");
     this.svga_move_lfb = get_import("svga_move_lfb");
+    this.svga_lfb_region = get_import("svga_lfb_region");
     this.svga_fill_pixel_buffer = get_import("svga_fill_pixel_buffer");
     this.svga_mark_dirty = get_import("svga_mark_dirty");
 

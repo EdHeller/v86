@@ -8,6 +8,7 @@ import { ScreenAdapter } from "./browser/screen.js";
 import { BusConnector } from "./bus.js";
 import { DummyScreenAdapter } from "./browser/dummy_screen.js";
 import { round_up_to_next_power_of_2, view } from "./lib.js";
+import { DISPLAY_FLAG_BLINKING, DISPLAY_FLAG_FONT_PAGE_B, DisplayHub, DisplaySource } from "./display.js";
 
 // Always 64k
 const VGA_BANK_SIZE = 64 * 1024;
@@ -68,12 +69,17 @@ const VGA_CORE_MEMORY = 72 + 4096;
 
 /**
  * @constructor
+ * @implements {DisplaySource}
  * @param {CPU} cpu
  * @param {BusConnector} bus
- * @param {ScreenAdapter|DummyScreenAdapter} screen
+ * @param {ScreenAdapter|DummyScreenAdapter|DisplayHub} screen
  * @param {number} vga_memory_size
+ * @param {{pci: (boolean|undefined), display_source: (boolean|undefined)}=} options
+ *     A display adapter plugin's VGA (src/graphics_adapter.js, core_vga) draws through the display hub
+ *     (screen): its own PCI function or the adapter's (pci: false), the hub's picture or the adapter's
+ *     (display_source: false)
  */
-export function VGAScreen(cpu, bus, screen, vga_memory_size)
+export function VGAScreen(cpu, bus, screen, vga_memory_size, options)
 {
     this.cpu = cpu;
 
@@ -484,8 +490,61 @@ export function VGAScreen(cpu, bus, screen, vga_memory_size)
         (addr, value) => this.vga_memory_write(addr, value),
     );
 
-    cpu.devices.pci.register_device(this);
+    if(!options || options.pci !== false)
+    {
+        cpu.devices.pci.register_device(this);
+    }
+    if(options && options.display_source)
+    {
+        /** @type {DisplayHub} */ (screen).add_source(this);
+    }
 }
+
+/**
+ * The frame buffer's device memory (an mmio_ram region of the core)
+ * @return {number}
+ */
+VGAScreen.prototype.lfb_region = function()
+{
+    return this.cpu.svga_lfb_region();
+};
+
+// As the display hub's source (a display adapter plugin's VGA, see the constructor)
+
+/** @return {number} milliseconds */
+VGAScreen.prototype.vblank_period = function()
+{
+    if(this.svga_enabled)
+    {
+        return 1000 / 60;
+    }
+    const clock = (this.miscellaneous_output_register >> 2 & 3) === 1 ? 28.322e6 : 25.175e6;
+    const dot_clock = this.clocking_mode & 0x08 ? clock / 2 : clock;
+    const char_width = this.clocking_mode & 0x01 ? 8 : 9;
+    const crtc = this.crtc;
+    const vertical_total = (crtc[6] | (crtc[7] & 0x01) << 8 | (crtc[7] & 0x20) << 4) + 2;
+    const hz = dot_clock / ((crtc[0] + 5) * char_width * vertical_total);
+    // not programmed yet
+    return hz >= 40 && hz <= 120 ? 1000 / hz : 1000 / 70;
+};
+
+VGAScreen.prototype.on_vblank = function()
+{
+    this.update_vertical_retrace();
+};
+
+VGAScreen.prototype.render = function()
+{
+    if(this.graphical_mode && this.image_data)
+    {
+        this.screen_fill_buffer();
+    }
+};
+
+VGAScreen.prototype.invalidate = function()
+{
+    this.complete_redraw();
+};
 
 VGAScreen.prototype.get_state = function()
 {
@@ -641,6 +700,14 @@ VGAScreen.prototype.set_state = function(state)
     this.font_page_ab_enabled = state[64] === undefined ? 0 : state[64];
     this.move_lfb(state[65] === undefined ? VGA_LFB_ADDRESS : state[65]);
 
+    this.redisplay();
+};
+
+/**
+ * Send the whole screen to the sink again: after a restore, or when an adapter's own mode ends
+ */
+VGAScreen.prototype.redisplay = function()
+{
     this.screen.set_mode(this.graphical_mode);
 
     // Ensure set_size_graphical/set_size_graphical_text will update
@@ -699,8 +766,8 @@ VGAScreen.prototype.put_text_cells = function(count)
     if(!count) return;
     // (a copy: a listener could grow the module's memory)
     const cells = new Int32Array(this.cpu.wasm_memory.buffer, this.cpu.vga_text_cells_addr() >>> 0, 6 * count).slice();
-    const FLAG_BLINKING = this.screen.FLAG_BLINKING;
-    const FLAG_FONT_PAGE_B = this.screen.FLAG_FONT_PAGE_B;
+    const FLAG_BLINKING = DISPLAY_FLAG_BLINKING;
+    const FLAG_FONT_PAGE_B = DISPLAY_FLAG_FONT_PAGE_B;
     for(let i = 0; i < 6 * count; i += 6)
     {
         const row = cells[i], col = cells[i + 1], chr = cells[i + 2], flags = cells[i + 3];

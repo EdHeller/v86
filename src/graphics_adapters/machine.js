@@ -319,8 +319,64 @@ GraphicsMachine.prototype.on_host_display_size = function(handler)
     this.handle["on_host_display_size"](handler);
 };
 
+/**
+ * v86's own VGA (src/vga.js: the registers, memory and Bochs VBE in the core),
+ * for the adapter's VGA side
+ * @param {number} vram_size
+ * @param {{pci: boolean, display_source: boolean}} options its own PCI function
+ *     (else the adapter describes it), the display hub's picture (else the adapter's)
+ * @return {!CoreVGA}
+ */
+GraphicsMachine.prototype.core_vga = function(vram_size, options)
+{
+    return new CoreVGA(this, this.handle["core_vga"](vram_size, { "pci": options.pci, "display_source": options.display_source }));
+};
+
 /** @return {boolean} whether the CPU runs a virtual 8086 task (Win9x DOS boxes) */
 GraphicsMachine.prototype.in_vm86 = function()
 {
     return this.handle["in_vm86"]();
 };
+
+/**
+ * v86's VGA as an adapter embeds it: the frame buffer (device memory behind
+ * BAR0), the expansion ROM's place, the display source's calls and the snapshot
+ * @constructor
+ * @param {!GraphicsMachine} machine
+ * @param {!Object} handle the quoted handle from src/graphics_adapter.js
+ */
+export function CoreVGA(machine, handle)
+{
+    this.handle = handle;
+    /** @const the frame buffer, a view of the wasm memory */
+    this.svga_memory = handle["svga_memory"];
+    /** @const */
+    this.vga_memory_size = handle["vga_memory_size"];
+    /** @const */
+    this.lfb_region = handle["lfb_region"]();
+    /** @const */
+    this.pci_rom_size = handle["pci_rom_size"];
+    /** @const */
+    this.pci_rom_address = handle["pci_rom_address"];
+}
+
+Object.defineProperty(CoreVGA.prototype, "lfb_address", {
+    /**
+     * @this {CoreVGA}
+     * @return {number} where BAR0 put the frame buffer
+     */
+    get: function() { return this.handle["lfb_address"](); },
+});
+
+/** @param {number} base */
+CoreVGA.prototype.move_lfb = function(base) { this.handle["move_lfb"](base); };
+CoreVGA.prototype.redisplay = function() { this.handle["redisplay"](); };
+/** @return {number} */
+CoreVGA.prototype.vblank_period = function() { return this.handle["vblank_period"](); };
+CoreVGA.prototype.on_vblank = function() { this.handle["on_vblank"](); };
+CoreVGA.prototype.render = function() { this.handle["render"](); };
+CoreVGA.prototype.invalidate = function() { this.handle["invalidate"](); };
+/** @return {!Array} */
+CoreVGA.prototype.get_state = function() { return this.handle["get_state"](); };
+/** @param {!Array} state */
+CoreVGA.prototype.set_state = function(state) { this.handle["set_state"](state); };

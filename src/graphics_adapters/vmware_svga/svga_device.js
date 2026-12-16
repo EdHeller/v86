@@ -9,7 +9,6 @@
 import { LOG_VGA } from "../../const.js";
 import { h } from "../../lib.js";
 import { dbg_log } from "../../log.js";
-import { VGAScreen } from "../vga_core.js";
 import * as C from "./svga_constants.js";
 import { GMRTable, GMR_MAX_IDS, GMR_MAX_PAGES, GMR_MAX_DESCRIPTOR_LENGTH, remap_gmr2_payload, read_pages, write_pages } from "./svga_gmr.js";
 import { ScreenObjects } from "./svga_screens.js";
@@ -220,10 +219,10 @@ export function SVGADevice(machine, options)
     /** @const @type {number} */
     this.vram_size = vram_size;
 
-    // The VGA core: legacy VGA, VBE and the frame buffer memory (BAR1). This
+    // The VGA core, v86's own (src/vga.js, machine.core_vga): legacy VGA, VBE and the frame buffer memory (BAR1). This
     // device is the PCI function and the display source.
     /** @const */
-    this.vga = new VGAScreen(machine, vram_size, { pci: false, display_source: false });
+    this.vga = machine.core_vga(vram_size, { pci: false, display_source: false });
 
     // The FIFO: device memory the guest writes at memory speed
     this.fifo_region = machine.mmio_ram_allocate(FIFO_SIZE);

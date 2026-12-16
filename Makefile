@@ -106,7 +106,7 @@ RUST_FILES=$(shell find src/rust/ -name '*.rs') \
 	   src/rust/gen/decoded.rs
 
 GRAPHICS_ADAPTER_COMMON=src/cjs.js src/const.js src/lib.js src/log.js src/bus.js src/display.js \
-	src/device_machine.js src/graphics_adapters/machine.js src/graphics_adapters/vga_core.js src/graphics_adapters/renderer_protocol.js
+	src/device_machine.js src/graphics_adapters/machine.js src/graphics_adapters/renderer_protocol.js
 SVGA=src/graphics_adapters/vmware_svga
 GRAPHICS_ADAPTER_PLUGINS=build/v86-bochs-vga.js build/v86-vmware-svga.js build/v86-virtio-gpu.js
 graphics-adapters: $(GRAPHICS_ADAPTER_PLUGINS)

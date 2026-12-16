@@ -953,3 +953,16 @@ Progress (branch `Vibe-Claude-rust-only`):
   BAR0 equals the core's, bochs-drm binds, a write to /dev/fb0 is in the frame buffer, a snapshot round trip keeps
   the place and the contents, writes after it land; tests/q35.mjs (SeaBIOS, UEFI); graphics_adapter.mjs bochs_vga
   (only the frame buffer address differs from its baseline) and vmware_svga (same); virtio_gpu; suites passed.
+- 2026-12-16 The display adapter plugins' VGA is v86's own: src/graphics_adapters/vga_core.js (2790 lines of
+  JavaScript VGA) is gone. src/vga.js is also a DisplaySource (vblank_period, on_vblank, render, invalidate,
+  redisplay) and draws through the display hub when a plugin embeds it; the plugin handle's core_vga (src/
+  graphics_adapter.js, create_core_vga) makes it, and the plugins' CoreVGA (graphics_adapters/machine.js) wraps it:
+  the frame buffer region and view, move_lfb, the ROM's place, the source's calls and the snapshot. vmware_svga
+  and virtio-vga embed it (pci: false, display_source: false), bochs_vga's plugin is it with its own PCI function
+  and the hub's picture. cpu.devices.vga is that one VGA whichever adapter. Checked: graphics_adapter.mjs
+  vmware_svga as its baseline (2 fewer repeated 80x25 size events); virtio_gpu; from the source tree and from the
+  built libv86.mjs with build/v86-{vmware-svga,bochs-vga,virtio-gpu}.js: SeaBIOS/ISOLINUX text through the hub,
+  each driver binding (vmwgfx 1280x800, bochs-drm 1024x768 with the guest's BAR0 = the core's, virtio_gpu
+  1024x768), a snapshot round trip (the same text screen, or the same picture with the machine stopped), the shell
+  after it; Q35 + OVMF with vmware_svga (vmwgfx binds); Closure 0 errors for libv86 and the three bundles; suites
+  passed.

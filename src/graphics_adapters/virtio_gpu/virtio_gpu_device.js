@@ -19,7 +19,6 @@
 // driver's first command the screen is blank. The host visible memory is
 // then BAR 2, 64 bits wide (the capabilities are in BAR 4, as QEMU's).
 
-import { VGAScreen } from "../vga_core.js";
 import { SoftwareCursor } from "../vmware_svga/svga_cursor.js";
 import { make_edid } from "./edid.js";
 import { Virgl, Resource3D } from "./virgl.js";
@@ -354,10 +353,10 @@ export function VirtioGPU(machine, options)
     }
     this.num_scanouts = Math.max(1, Math.min(MAX_SCANOUTS, options.scanouts || 1));
 
-    // The VGA core: legacy VGA, VBE and the frame buffer (BAR0); this device
+    // The VGA core, v86's own (src/vga.js, machine.core_vga): legacy VGA, VBE and the frame buffer (BAR0); this device
     // is the PCI function and the display source
     /** @const */
-    this.vga = this.has_vga ? new VGAScreen(machine, vram_size, { pci: false, display_source: false }) :
+    this.vga = this.has_vga ? machine.core_vga(vram_size, { pci: false, display_source: false }) :
         /** @type {?} */ (new NoVGA(machine));
 
     /** @type {!Map<number, (!Resource|!Resource3D|!BlobResource|!VenusBlob)>} 2D, 3D and blob resources */

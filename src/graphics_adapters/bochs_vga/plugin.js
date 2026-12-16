@@ -3,7 +3,6 @@
 // Built into build/v86-bochs-vga.js; from the source tree, src/graphics_adapter.js
 // imports this file directly.
 
-import { VGAScreen } from "../vga_core.js";
 import { GraphicsMachine, register_graphics_adapter } from "../machine.js";
 
 /** Without vram_size: the size v86 always had */
@@ -16,7 +15,7 @@ register_graphics_adapter({
     "pci_device": 0x1111,
     "create": (handle, options) =>
     {
-        const vga = new VGAScreen(new GraphicsMachine(handle), options["vram_size"] || DEFAULT_VRAM_SIZE);
+        const vga = new GraphicsMachine(handle).core_vga(options["vram_size"] || DEFAULT_VRAM_SIZE, { pci: true, display_source: true });
         return {
             "vga": vga,
             "get_state": () => vga.get_state(),

@@ -231,6 +231,10 @@ pub fn svga_allocate_memory(size: u32) -> u32 {
     }
 }
 
+/// The core VGA's frame buffer region (mmio_ram), for a display adapter plugin that embeds the core VGA
+#[no_mangle]
+pub fn svga_lfb_region() -> u32 { unsafe { VGA_REGION } }
+
 /// Decode the core VGA's frame buffer at `base`, where the guest put BAR0
 #[no_mangle]
 pub fn svga_move_lfb(base: u32) {

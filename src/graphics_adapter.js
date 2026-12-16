@@ -8,9 +8,11 @@ import { LOG_PCI, FLAG_VM } from "./const.js";
 import { dbg_log } from "./log.js";
 import { device_handle, allocate_io_ports, plugin_pci_device } from "./device_plugin.js";
 import { create_adapter_virtio_device } from "./virtio_devices.js";
+import { VGAScreen } from "./vga.js";
 
 // For Types Only
 import { CPU } from "./cpu.js";
+import { BusConnector } from "./bus.js";
 
 /** @const */
 export const GRAPHICS_PLUGINS = { registry: "V86GraphicsAdapters", option: "graphics_adapter", dir: "graphics_adapters", tag: "graphics_adapter" };
@@ -148,6 +150,8 @@ export function GraphicsAdapter(cpu, descriptor, options)
     this.name = descriptor["name"];
     this.pci_id = VGA_PCI_ID;
     this.pci_device = null;
+    /** @type {VGAScreen} v86's own VGA, when the adapter embeds it (core_vga) */
+    this.core_vga = null;
 
     this.device = descriptor["create"](this.create_handle(), {
         "vram_size": options.vram_size,
@@ -183,6 +187,8 @@ GraphicsAdapter.prototype.create_handle = function()
         "on_host_display_size": handler =>
             cpu.bus.register("display-host-size", data => handler(data[0], data[1], data[2] || 0), this),
         "in_vm86": () => !!(cpu.flags[0] & FLAG_VM),
+        // v86's own VGA (src/vga.js, the core's), for the adapter's VGA side
+        "core_vga": (vram_size, options) => this.create_core_vga(vram_size, options),
 
         "display": {
             "set_mode": graphical => hub.set_mode(graphical),
@@ -214,6 +220,42 @@ GraphicsAdapter.prototype.create_handle = function()
     });
 };
 
+/**
+ * v86's own VGA, drawing through the display hub
+ * @param {number} vram_size
+ * @param {!Object} options quoted { pci, display_source }: its own PCI function (else the adapter
+ *     describes it) and the hub's picture (else the adapter's)
+ * @return {!Object} the quoted handle
+ */
+GraphicsAdapter.prototype.create_core_vga = function(vram_size, options)
+{
+    if(this.core_vga)
+    {
+        throw new Error("graphics_adapter \"" + this.name + "\" created its VGA twice");
+    }
+    const cpu = this.cpu;
+    // (the hub tells the bus about screen changes itself)
+    const quiet_bus = /** @type {BusConnector} */ ({ send() {}, register() {} });
+    const vga = this.core_vga = new VGAScreen(cpu, quiet_bus, cpu.devices.display, vram_size,
+        { pci: !!options["pci"], display_source: !!options["display_source"] });
+    return {
+        "lfb_region": () => vga.lfb_region(),
+        "lfb_address": () => vga.lfb_address,
+        "move_lfb": base => vga.move_lfb(base),
+        "svga_memory": vga.svga_memory,
+        "vga_memory_size": vga.vga_memory_size,
+        "pci_rom_size": vga.pci_rom_size,
+        "pci_rom_address": vga.pci_rom_address,
+        "redisplay": () => vga.redisplay(),
+        "vblank_period": () => vga.vblank_period(),
+        "on_vblank": () => vga.on_vblank(),
+        "render": () => vga.render(),
+        "invalidate": () => vga.invalidate(),
+        "get_state": () => vga.get_state(),
+        "set_state": state => vga.set_state(state),
+    };
+};
+
 GraphicsAdapter.prototype.allocate_io = function(size)
 {
     return allocate_io_ports(this.cpu, size, "graphics_adapter \"" + this.name + "\"");
@@ -242,7 +284,7 @@ GraphicsAdapter.prototype.create_virtio = function(descriptor)
 
 GraphicsAdapter.prototype.vga = function()
 {
-    return this.device["vga"];
+    return this.core_vga || this.device["vga"];
 };
 
 GraphicsAdapter.prototype.reset = function()
