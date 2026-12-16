@@ -627,3 +627,13 @@ What v64 has and we don't yet (2026-10-31, by comparing the two trees and v64's 
 - ✅ 2026-10-31 jit64 faster than v64.
 - ✅ 2026-10-31 UEFI on ARM (edk2 ArmVirtQemu; `tests/a64/uefi.mjs`).
 - ✅ Earlier: UEFI and Q35 on x86, TPM 2.0, USB, HDA, virtio-pci, graphics adapters, multicore.
+
+## WebAssembly feature levels (2026-12-16, Rust 1.100.1)
+
+The 32-bit core built six ways (tools/wasm-variants.sh): mvp (WebAssembly 1.0), generic (Rust's default: bulk memory,
+multi-value, reference types, sign extension, non-trapping float conversions; = v86-fallback.wasm), simd (+SIMD, the
+default v86.wasm), simd + tail calls, simd + relaxed SIMD, bleeding-edge (everything LLVM has). Node 24 (V8), the
+kit's sequence, 4 rounds, against simd: no level separable from noise (rounds spread 20-40 % on this machine);
+medians mvp -2..-6 %, generic -4..+17 %, tail calls -8..+10 %, relaxed SIMD -3..+5 %, bleeding-edge -6..0 %. The time
+goes to the JIT's generated code, which these flags do not change. The default stays (simd); the fallback core
+stays generic. Rust 1.97 -> 1.100.1 builds and boots unchanged.
