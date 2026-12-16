@@ -719,3 +719,14 @@ Progress (branch `Vibe-Claude-rust-only`):
   Vibe-Claude-rust) and the check-draw (G 0 pixels differ, 41749dc5/947fe728 as on Vibe-Claude-rust). One suite run had
   tests/x64 js/jit64_mask fail while a baseline profile ran beside it; alone it passed 3/3 and the x64 suite again 106
   ok. Left: the text cells, cursor and fonts (still in vga.js), then the drawing.
+- 2026-12-16 VGA sub-step 4b: text mode is the core's: vga_text_cells (the written cells, a full redraw, or one cell:
+  row, column, character, blink/font-page flags and both colours through the attribute and DAC palettes),
+  vga_cursor, vga_cursor_scanline, vga_font (height, 9/16 pixels wide, 8th column copied) and vga_font_page;
+  max_cols, max_rows and font_page_ab_enabled are fields of the core's struct Svga. vga.js only hands the answers to the
+  screen adapter (put_char, update_cursor, set_font_bitmap with plane 2, set_font_page). Checked by a recording of
+  the screen adapter's calls booting MS-DOS 6.22 (identical to the previous commit) and linux.iso (identical but for
+  the kernel's timestamps and two driver messages' timing order). Note: since sub-step 1+2 the screen sees the VGA
+  BIOS's mode set once per slice, not its intermediate states (Vibe-Claude-rust's screen also got mode 0, 80x16 and
+  80x256 on the way); the final states are the same. Found by tests/api/state and 2g-mem: the core's heap addresses
+  (vga_text_cells_addr, vga_layers_addr) can be above 2 GB, so JS reads them unsigned (>>> 0); the layers one was
+  latent in the previous commit. Left: the drawing (sub-step 5).

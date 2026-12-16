@@ -1005,8 +1005,13 @@ pub struct Svga {
     virtual_height: i32,
     /// the start address as of the last vertical retrace (what the layers show)
     start_address_latched: i32,
-    /// vga_update_size's answer: text columns and rows, or width, height, virtual width, virtual height, bpp
-    size: [i32; 5],
+    /// the text screen's size (vga.js set_size_text writes it)
+    max_cols: i32,
+    max_rows: i32,
+    /// two fonts in text mode (character map select A and B differ): the attribute's bit 3 selects
+    font_page_ab_enabled: i32,
+    /// the answer of vga_update_size, vga_cursor, vga_cursor_scanline, vga_font and vga_font_page
+    size: [i32; 6],
 }
 
 static mut SVGA: Svga = Svga {
@@ -1024,7 +1029,10 @@ static mut SVGA: Svga = Svga {
     virtual_width: 0,
     virtual_height: 0,
     start_address_latched: 0,
-    size: [0; 5],
+    max_cols: 80,
+    max_rows: 25,
+    font_page_ab_enabled: 0,
+    size: [0; 6],
 };
 
 #[allow(static_mut_refs)]
@@ -1265,7 +1273,7 @@ pub unsafe fn vga_update_size() -> i32 {
         let available = 0x20000;
         let line = bytes_per_line();
         let virtual_height = if line != 0 { (available + line - 1) / line } else { height };
-        s.size = [width, height, virtual_width, virtual_height, bpp];
+        s.size[..5].copy_from_slice(&[width, height, virtual_width, virtual_height, bpp]);
         2
     }
     else {
@@ -1353,4 +1361,162 @@ pub unsafe fn vga_vertical_retrace() -> bool {
         return true;
     }
     false
+}
+
+// Text mode: the cells, the cursor and the font for the screen adapter (were vga.js text_cell_update,
+// text_mode_redraw, update_cursor, update_cursor_scanline, set_font_bitmap, set_font_page)
+
+static mut TEXT_CELLS: Vec<i32> = Vec::new();
+
+/// One cell: row, column, character, flags (1 blinking, 2 font page B), background and foreground (0xRRGGBB)
+#[allow(static_mut_refs)]
+unsafe fn push_cell(row: i32, col: i32, chr: i32, color: i32) {
+    let r = regs();
+    let s = svga();
+    let blink_enabled = r.attribute_mode & 1 << 3 != 0;
+    let blinking = blink_enabled && color & 1 << 7 != 0;
+    let font_page_b = s.font_page_ab_enabled != 0 && color & 1 << 3 == 0;
+    let flags = blinking as i32 | (font_page_b as i32) << 1;
+    let fg_mask = if s.font_page_ab_enabled != 0 { 7 } else { 0xF };
+    let bg_mask = if blink_enabled { 7 } else { 0xF };
+    let bg = PALETTE[(r.dac_mask & DAC_MAP[(color >> 4 & bg_mask) as usize] as i32) as usize & 0xFF];
+    let fg = PALETTE[(r.dac_mask & DAC_MAP[(color & fg_mask) as usize] as i32) as usize & 0xFF];
+    TEXT_CELLS.extend_from_slice(&[row, col, chr, flags, bg, fg]);
+}
+
+fn memory_at(addr: i32) -> i32 { vga().memory.get(addr as usize).map_or(0, |&b| b as i32) }
+
+/// The cell of the plane address addr (its character at the even byte, its attribute at the odd one), if on screen
+unsafe fn text_cell(addr: i32) {
+    let r = regs();
+    let s = svga();
+    let max_cols = s.max_cols.max(r.offset_register * 2);
+    if max_cols == 0 {
+        return;
+    }
+    let cell = addr >> 1;
+    let (row, col) = if cell >= r.start_address {
+        ((cell - r.start_address) / max_cols, (cell - r.start_address) % max_cols)
+    }
+    else {
+        (cell / max_cols + scan_line_to_screen_row(r.line_compare), cell % max_cols)
+    };
+    if col >= s.max_cols || row >= s.max_rows {
+        return;
+    }
+    push_cell(row, col, memory_at(addr & !1), memory_at(addr | 1));
+}
+
+/// The text cells for the screen: 0 those written since the last call, 1 all (a redraw), 2 the one at addr. Their
+/// count, 6 numbers each at vga_text_cells_addr (see push_cell)
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub unsafe fn vga_text_cells(which: i32, addr: i32) -> i32 {
+    TEXT_CELLS.clear();
+    let v = vga();
+    match which {
+        0 => {
+            if v.text_dirty != 0 {
+                v.text_dirty = 0;
+                for word in 0..v.text_dirty_bits.len() {
+                    let mut bits = v.text_dirty_bits[word];
+                    if bits == 0 {
+                        continue;
+                    }
+                    v.text_dirty_bits[word] = 0;
+                    while bits != 0 {
+                        let bit = bits.trailing_zeros() as i32;
+                        bits &= bits - 1;
+                        text_cell(((word as i32) << 5 | bit) << 1);
+                    }
+                }
+            }
+        },
+        1 => {
+            let r = regs();
+            let s = svga();
+            let split_screen_row = scan_line_to_screen_row(r.line_compare);
+            let row_offset = 0.max((r.offset_register * 2 - s.max_cols) * 2);
+            let mut addr = r.start_address << 1;
+            for row in 0..s.max_rows {
+                if row == split_screen_row {
+                    addr = 0;
+                }
+                for col in 0..s.max_cols {
+                    push_cell(row, col, memory_at(addr), memory_at(addr | 1));
+                    addr += 2;
+                }
+                addr += row_offset;
+            }
+        },
+        _ => text_cell(addr),
+    }
+    (TEXT_CELLS.len() / 6) as i32
+}
+
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub unsafe fn vga_text_cells_addr() -> u32 { TEXT_CELLS.as_ptr() as u32 }
+
+/// The cursor's row and column (in the size fields; may be off screen)
+#[no_mangle]
+pub unsafe fn vga_cursor() {
+    let r = regs();
+    let s = svga();
+    let max_cols = s.max_cols.max(r.offset_register * 2).max(1);
+    let (row, col) = if r.cursor_address >= r.start_address {
+        ((r.cursor_address - r.start_address) / max_cols, (r.cursor_address - r.start_address) % max_cols)
+    }
+    else {
+        (r.cursor_address / max_cols + scan_line_to_screen_row(r.line_compare), r.cursor_address % max_cols)
+    };
+    s.size[0] = row;
+    s.size[1] = col;
+}
+
+/// The cursor's first and last scan line and whether it shows (in the size fields)
+#[no_mangle]
+pub unsafe fn vga_cursor_scanline() {
+    let r = regs();
+    let s = svga();
+    let disabled = r.cursor_scanline_start & 0x20 != 0;
+    let max = r.max_scan_line & 0x1F;
+    let start = max.min(r.cursor_scanline_start & 0x1F);
+    let end = max.min(r.cursor_scanline_end & 0x1F);
+    s.size[0] = start;
+    s.size[1] = end;
+    s.size[2] = (!disabled && start < end) as i32;
+}
+
+/// The text font's shape (in the size fields: height 1..32, 9 pixels wide, 16 pixels wide, the 8th column copied
+/// into the 9th for 0xC0-0xDF): false in graphical modes or without a height
+#[no_mangle]
+pub unsafe fn vga_font() -> bool {
+    let r = regs();
+    let s = svga();
+    let height = r.max_scan_line & 0x1F;
+    if height == 0 || vga().graphical_mode != 0 {
+        return false;
+    }
+    let width_dbl = r.clocking_mode & 0x08 != 0;
+    s.size[0] = height + 1;
+    s.size[1] = (!width_dbl && r.clocking_mode & 0x01 == 0) as i32;
+    s.size[2] = width_dbl as i32;
+    s.size[3] = (r.attribute_mode & 0x04 != 0) as i32;
+    true
+}
+
+/// The fonts A and B from the character map select (in the size fields, as linear page indices)
+#[no_mangle]
+pub unsafe fn vga_font_page() {
+    let r = regs();
+    let s = svga();
+    // bits 2, 3, 5: font A's page; bits 0, 1, 4: font B's; the pages' order is 0, 4, 1, 5, ...
+    const LINEAR: [i32; 8] = [0, 2, 4, 6, 1, 3, 5, 7];
+    let select = r.character_map_select;
+    let a = (select & 0b1100) >> 2 | (select & 0b100000) >> 3;
+    let b = select & 0b11 | (select & 0b10000) >> 2;
+    s.font_page_ab_enabled = (a != b) as i32;
+    s.size[0] = LINEAR[a as usize];
+    s.size[1] = LINEAR[b as usize];
 }

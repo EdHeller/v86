@@ -74,10 +74,10 @@ const VGA_REG_FIELDS = [
 const VGA_SVGA_FIELDS = [
     "dispi_index", "svga_version", "svga_width", "svga_height", "svga_bpp", "svga_bank_offset", "svga_offset",
     "svga_offset_x", "svga_offset_y", "screen_width", "screen_height", "virtual_width", "virtual_height",
-    "start_address_latched",
+    "start_address_latched", "max_cols", "max_rows", "font_page_ab_enabled",
 ];
-// (then vga_update_size's answer)
-const VGA_SVGA_SIZE = 14;
+// (then the answer of vga_update_size, vga_cursor, vga_cursor_scanline, vga_font, vga_font_page)
+const VGA_SVGA_SIZE = 17;
 const VGA_REG_EVENTS = 32;
 const VGA_EVENT_REDRAW = 1, VGA_EVENT_REPLOT = 2, VGA_EVENT_CURSOR = 4, VGA_EVENT_CURSOR_SCANLINE = 8,
     VGA_EVENT_SIZE = 16, VGA_EVENT_LAYERS = 32, VGA_EVENT_MODE = 64, VGA_EVENT_FONT = 128, VGA_EVENT_FONT_PLANE = 256,
@@ -956,44 +956,37 @@ VGAScreen.prototype.apply_bitmask = function(data_dword, bitmask_dword)
 
 VGAScreen.prototype.text_mode_redraw = function()
 {
-    const split_screen_row = this.scan_line_to_screen_row(this.line_compare);
-    const row_offset = Math.max(0, (this.offset_register * 2 - this.max_cols) * 2);
-    const blink_enabled = this.attribute_mode & 1 << 3;
-    const fg_color_mask = this.font_page_ab_enabled ? 7 : 0xF;
-    const bg_color_mask = blink_enabled ? 7 : 0xF;
+    this.put_text_cells(this.cpu.vga_text_cells(1, 0));
+};
+
+/**
+ * The text cells the core listed (src/rust/cpu/vga_legacy.rs vga_text_cells) to the screen
+ * @param {number} count
+ */
+VGAScreen.prototype.put_text_cells = function(count)
+{
+    if(!count) return;
+    // (a copy: a listener could grow the module's memory)
+    const cells = new Int32Array(this.cpu.wasm_memory.buffer, this.cpu.vga_text_cells_addr() >>> 0, 6 * count).slice();
     const FLAG_BLINKING = this.screen.FLAG_BLINKING;
     const FLAG_FONT_PAGE_B = this.screen.FLAG_FONT_PAGE_B;
-
-    let addr = this.start_address << 1;
-
-    for(let row = 0; row < this.max_rows; row++)
+    for(let i = 0; i < 6 * count; i += 6)
     {
-        if(row === split_screen_row)
-        {
-            addr = 0;
-        }
-
-        for(let col = 0; col < this.max_cols; col++)
-        {
-            const chr = this.vga_memory[addr];
-            const color = this.vga_memory[addr | 1];
-            const blinking = blink_enabled && (color & 1 << 7);
-            const font_page_b = this.font_page_ab_enabled && !(color & 1 << 3);
-            const flags = (blinking ? FLAG_BLINKING : 0) | (font_page_b ? FLAG_FONT_PAGE_B : 0);
-
-            this.bus.send("screen-put-char", [row, col, chr]);
-
-            this.screen.put_char(row, col, chr, flags,
-                this.vga256_palette[this.dac_mask & this.dac_map[color >> 4 & bg_color_mask]],
-                this.vga256_palette[this.dac_mask & this.dac_map[color & fg_color_mask]]);
-
-            addr += 2;
-        }
-
-        addr += row_offset;
+        const row = cells[i], col = cells[i + 1], chr = cells[i + 2], flags = cells[i + 3];
+        this.bus.send("screen-put-char", [row, col, chr]);
+        this.screen.put_char(row, col, chr,
+            (flags & 1 ? FLAG_BLINKING : 0) | (flags & 2 ? FLAG_FONT_PAGE_B : 0), cells[i + 4], cells[i + 5]);
     }
 };
 
+/**
+ * The core's answer of vga_update_size, vga_cursor, vga_cursor_scanline, vga_font, vga_font_page
+ * @return {Int32Array}
+ */
+VGAScreen.prototype.core_answer = function()
+{
+    return new Int32Array(this.cpu.wasm_memory.buffer, (this.cpu.get_svga_addr() >>> 0) + 4 * VGA_SVGA_SIZE, 6);
+};
 VGAScreen.prototype.vga_memory_write_text_mode = function(addr, value)
 {
     this.vga_memory[addr] = value;
@@ -1031,22 +1024,10 @@ VGAScreen.prototype.sync_from_core = function()
     }
 
     const fields = new Int32Array(this.cpu.wasm_memory.buffer, this.core_base, 17);
+    // the text cells written (the core lists them, src/rust/cpu/vga_legacy.rs vga_text_cells)
     if(fields[VGA_CORE_TEXT_DIRTY])
     {
-        fields[VGA_CORE_TEXT_DIRTY] = 0;
-        const bits = new Uint32Array(this.cpu.wasm_memory.buffer, this.core_base + VGA_CORE_TEXT_BITS, 1024);
-        for(let word = 0; word < 1024; word++)
-        {
-            let b = bits[word];
-            if(!b) continue;
-            bits[word] = 0;
-            while(b)
-            {
-                const bit = 31 - Math.clz32(b & -b);
-                b &= b - 1;
-                this.text_cell_update((word << 5 | bit) << 1);
-            }
-        }
+        this.put_text_cells(this.cpu.vga_text_cells(0, 0));
     }
     const min = fields[VGA_CORE_DIRTY_MIN], max = fields[VGA_CORE_DIRTY_MAX];
     if(max >= min)
@@ -1071,82 +1052,15 @@ VGAScreen.prototype.sync_from_core = function()
  */
 VGAScreen.prototype.text_cell_update = function(addr)
 {
-    const value = this.vga_memory[addr];
-    const max_cols = Math.max(this.max_cols, this.offset_register * 2);
-    let row;
-    let col;
-
-    if((addr >> 1) >= this.start_address)
-    {
-        const memory_start = (addr >> 1) - this.start_address;
-        row = memory_start / max_cols | 0;
-        col = memory_start % max_cols;
-    }
-    else
-    {
-        const memory_start = addr >> 1;
-        row = (memory_start / max_cols | 0) + this.scan_line_to_screen_row(this.line_compare);
-        col = memory_start % max_cols;
-    }
-
-    dbg_assert(row >= 0 && col >= 0);
-
-    if(col >= this.max_cols || row >= this.max_rows)
-    {
-        return;
-    }
-
-    let chr;
-    let color;
-
-    // XXX: Should handle 16 bit write if possible
-    if(addr & 1)
-    {
-        color = value;
-        chr = this.vga_memory[addr & ~1];
-    }
-    else
-    {
-        chr = value;
-        color = this.vga_memory[addr | 1];
-    }
-    const blink_enabled = this.attribute_mode & 1 << 3;
-    const blinking = blink_enabled && (color & 1 << 7);
-    const font_page_b = this.font_page_ab_enabled && !(color & 1 << 3);
-    const flags = (blinking ? this.screen.FLAG_BLINKING : 0) | (font_page_b ? this.screen.FLAG_FONT_PAGE_B : 0);
-    const fg_color_mask = this.font_page_ab_enabled ? 7 : 0xF;
-    const bg_color_mask = blink_enabled ? 7 : 0xF;
-
-    this.bus.send("screen-put-char", [row, col, chr]);
-
-    this.screen.put_char(row, col, chr, flags,
-        this.vga256_palette[this.dac_mask & this.dac_map[color >> 4 & bg_color_mask]],
-        this.vga256_palette[this.dac_mask & this.dac_map[color & fg_color_mask]]);
+    this.put_text_cells(this.cpu.vga_text_cells(2, addr));
 };
-
 VGAScreen.prototype.update_cursor = function()
 {
-    const max_cols = Math.max(this.max_cols, this.offset_register * 2);
-    let row;
-    let col;
-
-    if(this.cursor_address >= this.start_address)
-    {
-        row = (this.cursor_address - this.start_address) / max_cols | 0;
-        col = (this.cursor_address - this.start_address) % max_cols;
-    }
-    else
-    {
-        row = (this.cursor_address / max_cols | 0) + this.scan_line_to_screen_row(this.line_compare);
-        col = this.cursor_address % max_cols;
-    }
-
-    dbg_assert(row >= 0 && col >= 0);
-
-    // NOTE: is allowed to be out of bounds
-    this.screen.update_cursor(row, col);
+    this.cpu.vga_cursor();
+    const answer = this.core_answer();
+    // (may be off screen)
+    this.screen.update_cursor(answer[0], answer[1]);
 };
-
 VGAScreen.prototype.complete_redraw = function()
 {
     dbg_log("complete redraw", LOG_VGA);
@@ -1386,7 +1300,7 @@ VGAScreen.prototype.update_vga_size = function()
     // (the size from the registers is the core's: src/rust/cpu/vga_legacy.rs vga_update_size)
     const kind = this.cpu.vga_update_size();
     if(!kind) return;
-    const size = new Int32Array(this.cpu.wasm_memory.buffer, this.cpu.get_svga_addr() + 4 * VGA_SVGA_SIZE, 5);
+    const size = this.core_answer();
     if(kind === 1)
     {
         this.set_size_text(size[0], size[1]);
@@ -1424,7 +1338,7 @@ VGAScreen.prototype.update_layers = function()
     {
         return;
     }
-    const numbers = new Int32Array(this.cpu.wasm_memory.buffer, this.cpu.vga_layers_addr(), 5 * count);
+    const numbers = new Int32Array(this.cpu.wasm_memory.buffer, this.cpu.vga_layers_addr() >>> 0, 5 * count);
     for(let i = 0; i < 5 * count; i += 5)
     {
         this.layers.push({
@@ -1450,14 +1364,10 @@ VGAScreen.prototype.update_vertical_retrace = function()
 
 VGAScreen.prototype.update_cursor_scanline = function()
 {
-    const disabled = this.cursor_scanline_start & 0x20;
-    const max = this.max_scan_line & 0x1F;
-    const start = Math.min(max, this.cursor_scanline_start & 0x1F);
-    const end = Math.min(max, this.cursor_scanline_end & 0x1F);
-    const visible = !disabled && start < end;
-    this.screen.update_cursor_scanline(start, end, visible);
+    this.cpu.vga_cursor_scanline();
+    const answer = this.core_answer();
+    this.screen.update_cursor_scanline(answer[0], answer[1], !!answer[2]);
 };
-
 /**
  * Attribute controller register / index write
  * @see {@link http://www.osdever.net/FreeVGA/vga/attrreg.htm}
@@ -2403,32 +2313,23 @@ VGAScreen.prototype.screen_fill_buffer = function()
 
 VGAScreen.prototype.set_font_bitmap = function(font_plane_dirty)
 {
-    const height = this.max_scan_line & 0x1f;
-    if(height && !this.graphical_mode)
+    if(this.cpu.vga_font())
     {
-        const width_dbl = !!(this.clocking_mode & 0x08);
-        const width_9px = !width_dbl && !(this.clocking_mode & 0x01);
-        const copy_8th_col = !!(this.attribute_mode & 0x04);
+        const answer = this.core_answer();
         this.screen.set_font_bitmap(
-            height + 1,         // int height, font height 1..32px
-            width_9px,          // bool width_9px, True: font width 9px, else 8px
-            width_dbl,          // bool width_dbl, True: font width 16px (overrides width_9px)
-            copy_8th_col,       // bool copy_8th_col, True: duplicate 8th into 9th column in ASCII chars 0xC0-0xDF
+            answer[0],          // int height, font height 1..32px
+            !!answer[1],        // bool width_9px, True: font width 9px, else 8px
+            !!answer[2],        // bool width_dbl, True: font width 16px (overrides width_9px)
+            !!answer[3],        // bool copy_8th_col, True: duplicate 8th into 9th column in ASCII chars 0xC0-0xDF
             this.plane2,        // Uint8Array font_bitmap[64k], static
             font_plane_dirty    // bool bitmap_changed, True: content of this.plane2 has changed
         );
     }
 };
-
 VGAScreen.prototype.set_font_page = function()
 {
-    // bits 2, 3 and 5 (LSB to MSB): VGA font page index of font A
-    // bits 0, 1 and 4: VGA font page index of font B
-    // linear_index_map[] maps VGA's non-liner font page index to linear index
-    const linear_index_map = [0, 2, 4, 6, 1, 3, 5, 7];
-    const vga_index_a = ((this.character_map_select & 0b1100) >> 2) | ((this.character_map_select & 0b100000) >> 3);
-    const vga_index_b = (this.character_map_select & 0b11) | ((this.character_map_select & 0b10000) >> 2);
-    this.font_page_ab_enabled = vga_index_a !== vga_index_b;
-    this.screen.set_font_page(linear_index_map[vga_index_a], linear_index_map[vga_index_b]);
+    this.cpu.vga_font_page();
+    const answer = this.core_answer();
+    this.screen.set_font_page(answer[0], answer[1]);
     this.complete_redraw();
 };
