@@ -1,7 +1,7 @@
 // The emulated network's stateless services, for the host side's network adapters (src/browser/fake_network.js:
 // the fetch and wisp adapters): a frame the guest sends is parsed here and answered here when it is ARP for the
-// router's subnet, a ping, DHCP, NTP, DNS with static answers or the UDP echo port. TCP and DNS over HTTPS (which
-// needs fetch) are left to JavaScript (net_handle's answer); net_udp_reply builds the frame of a DNS over HTTPS
+// router's subnet, a ping, DHCP, NTP, DNS with static answers or the UDP echo port; TCP goes to src/rust/net_tcp.rs. DNS
+// over HTTPS (which needs fetch) is left to JavaScript (net_handle's answer); net_udp_reply builds the frame of a DNS over HTTPS
 // answer. Replies are as fake_network.js built them, byte for byte.
 
 const ETHERTYPE_IPV4: u16 = 0x0800;
@@ -17,7 +17,6 @@ const V86_ASCII: [u8; 3] = [118, 56, 54];
 
 /// net_handle's answers besides a reply's length
 pub const NET_NONE: i32 = 0;
-pub const NET_TCP: i32 = -1;
 pub const NET_DOH: i32 = -2;
 
 #[derive(Clone, Copy)]
@@ -74,7 +73,7 @@ pub unsafe fn net_input(length: u32) -> u32 {
 pub unsafe fn net_output() -> u32 { OUTPUT.as_ptr() as u32 }
 
 /// A frame from the guest, at net_input: the length of the reply at net_output, NET_NONE, or what JavaScript answers
-/// (NET_TCP, NET_DOH). `now`: the host's time in milliseconds since 1970 (NTP)
+/// (NET_DOH; TCP: net_tcp.rs, its frames to JavaScript as events). `now`: the host's time in milliseconds since 1970 (NTP)
 #[no_mangle]
 #[allow(static_mut_refs)]
 pub unsafe fn net_handle(id: i32, now: f64) -> i32 {
@@ -87,7 +86,12 @@ pub unsafe fn net_handle(id: i32, now: f64) -> i32 {
             OUTPUT.len() as i32
         },
         Handled::None => NET_NONE,
-        Handled::Tcp => NET_TCP,
+        Handled::Tcp => {
+            // (a copy: JavaScript's handlers write to INPUT)
+            let frame = INPUT.clone();
+            crate::net_tcp::input(id & 1, c.router_mac, &frame);
+            NET_NONE
+        },
         Handled::Doh => NET_DOH,
     }
 }
@@ -119,6 +123,21 @@ pub unsafe fn net_udp_reply(id: i32, frame_length: u32, sport: u32) -> i32 {
     }
 }
 
+/// An adapter's MTU
+#[allow(static_mut_refs)]
+pub unsafe fn mtu(id: i32) -> usize { CONFIG[id as usize & 1].mtu }
+
+/// An adapter's router MAC address, router IPv4 address and the guest's
+#[allow(static_mut_refs)]
+pub unsafe fn addresses(id: i32) -> ([u8; 6], [u8; 4], [u8; 4]) {
+    let c = &CONFIG[id as usize & 1];
+    (c.router_mac, c.router_ip, c.vm_ip)
+}
+
+/// The bytes at net_input
+#[allow(static_mut_refs)]
+pub unsafe fn input() -> &'static [u8] { &INPUT }
+
 enum Handled {
     Reply(Vec<u8>),
     None,
@@ -140,7 +159,7 @@ fn utf8_round_trip(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// The internet checksum of `data`, started at `sum` (RFC 1071)
-fn checksum(data: &[u8], sum: u32) -> u16 {
+pub fn checksum(data: &[u8], sum: u32) -> u16 {
     let mut sum = sum;
     for pair in data.chunks(2) {
         sum += (pair[0] as u32) << 8 | pair.get(1).copied().unwrap_or(0) as u32;

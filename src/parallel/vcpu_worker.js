@@ -70,6 +70,7 @@ async function start(data, post)
         "sb16_event": () => {},
         "hda_event": () => {},
         "ne2k_send": () => {},
+        "net_tcp_event": () => {},
         "ide_read": () => {},
         "ide_write": () => {},
         "ide_event": () => {},

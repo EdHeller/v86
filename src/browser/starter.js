@@ -12,6 +12,7 @@ import { SpeakerAdapter } from "./speaker.js";
 import { NetworkAdapter } from "./network.js";
 import { FetchNetworkAdapter } from "./fetch_network.js";
 import { WispNetworkAdapter } from "./wisp_network.js";
+import { tcp_core_event } from "./fake_network.js";
 import { KeyboardAdapter } from "./keyboard.js";
 import { MouseAdapter } from "./mouse.js";
 import { ScreenAdapter } from "./screen.js";
@@ -102,6 +103,10 @@ export function V86(options)
         "floppy_io": function(kind, drive, offset, data, length) { cpu.devices.fdc.core_io(kind, drive, offset, data >>> 0, length); },
         "vmware_absolute": function(absolute) { cpu.devices.vmware.bus.send("vmware-absolute-mouse", !!absolute); },
         "ide_event": function(channel, drive, kind) { cpu.devices.ide.core_event(channel, drive, kind); },
+        "net_tcp_event": (adapter, conn, kind, data, length) => {
+            const net = this.network_adapters && this.network_adapters.find(a => (a.id || 0) === adapter);
+            if(net) tcp_core_event(net, conn, kind, new Uint8Array(cpu.wasm_memory.buffer, data >>> 0, length));
+        },
         "ne2k_send": function(data, length) { cpu.devices.net.core_send(new Uint8Array(cpu.wasm_memory.buffer, data >>> 0, length)); },
         "virtio_model_event": function(device, kind, data, length) { cpu.virtio_core_devices[device].model.core_event(kind, new Uint8Array(cpu.wasm_memory.buffer, data >>> 0, length)); },
         "io_port_read16": function(addr) { return cpu.io.js_port_read16(addr); },
@@ -965,7 +970,7 @@ V86.prototype.zstd_decompress_worker = async function(decompressed_size, src)
                     const env = Object.fromEntries([
                         "cpu_exception_hook", "run_hardware_timers",
                         "cpu_event_halt", "microtick", "get_rand_int", "stop_idling",
-                        "io_port_read8", "io_port_read16", "io_port_read32", "io_port_read_block", "io_port_write_block", "usb_transaction", "virtio_event", "virtio_config", "virtio_blk_io", "virtio_model_event", "sb16_event", "hda_event", "ne2k_send", "ide_read", "ide_write", "ide_event", "floppy_io", "vmware_absolute",
+                        "io_port_read8", "io_port_read16", "io_port_read32", "io_port_read_block", "io_port_write_block", "usb_transaction", "virtio_event", "virtio_config", "virtio_blk_io", "virtio_model_event", "sb16_event", "hda_event", "ne2k_send", "net_tcp_event", "ide_read", "ide_write", "ide_event", "floppy_io", "vmware_absolute",
                         "io_port_write8", "io_port_write16", "io_port_write32",
                         "mmap_read8", "mmap_read32",
                         "mmap_write8", "mmap_write16", "mmap_write32", "mmap_write64", "mmap_write128",

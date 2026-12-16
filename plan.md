@@ -793,3 +793,17 @@ Progress (branch `Vibe-Claude-rust-only`):
   Vibe-Claude-rust's fake_network.js, byte for byte; tests/devices/fetch_network.js and fetch_network_post.js pass;
   buildroot DHCP and pings over ne2k, virtio-net and both; suites passed (js/jit64_mask failed once under the
   parallel load again, 3/3 alone). Not run: the wisp adapter (no server here), DoH against a live server.
+- 2026-12-16 The emulated network's TCP is the core's (src/rust/net_tcp.rs): the connection table, the state machine
+  (SYN/accept, connect and probe, data and acknowledgements, keep-alives, active and passive close, delayed FIN, resets),
+  the send buffer and every frame to the guest. TCPConnection (fake_network.js) is a handle on it with the same API
+  (on/emit, accept, write, writev, close, pump, release, state, sport/dport/tuple, on_close/on_shutdown that wisp
+  overrides); the core calls out through one import, net_tcp_event (a frame, a new connection, connect, probe, data,
+  FIN, RST, released), and calls from its handlers nest. fake_network.js is down to 290 lines (from 931; all the frame
+  parsing and building is gone, create_eth_encoder_buf too). Differences on purpose: a connection the guest opened and
+  nobody accepted at once is gone (before, a late accept() could still answer), and writes to a released connection send
+  nothing (before, frames for a connection the guest no longer had). Checked: 2000 random sessions x 300 steps (guest
+  segments of every kind incl. stale acks, keep-alives, odd flags; host accept, write, writev, close, connect, probe;
+  MTU 576/1500/9000) give the same frames, events and states as Vibe-Claude-rust's fake_network.js, every state
+  reached; netdiff (9120 frames) still identical; tests/devices/fetch_network.js and fetch_network_post.js pass;
+  buildroot over ne2k: DHCP, pings, wget through the fetch adapter, 200 KB posted and 300 KB answered, as on
+  Vibe-Claude-rust; suites passed. Not run: wisp (no server here).

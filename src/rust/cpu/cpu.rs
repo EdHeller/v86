@@ -63,6 +63,9 @@ pub mod js {
         pub fn hda_event(kind: i32, a: f64);
         /// The NE2000 (src/rust/cpu/ne2k.rs) transmits a frame: its bytes in this module's memory
         pub fn ne2k_send(data: u32, length: i32);
+        /// The emulated network's TCP (src/rust/net_tcp.rs) has something for network adapter `adapter`'s
+        /// TCPConnection `conn` (-1: none): a frame for the guest, a new connection, data, ... (bytes in this module's memory)
+        pub fn net_tcp_event(adapter: i32, conn: i32, kind: i32, data: u32, length: i32);
         /// IDE (src/rust/cpu/ide.rs): read `length` bytes of the drive's image at `start` for request `id` (the bytes to
         /// ide_io_buffer, then ide_read_done)
         pub fn ide_read(channel: i32, drive: i32, id: i32, start: f64, length: f64);
