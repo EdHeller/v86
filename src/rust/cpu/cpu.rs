@@ -5360,6 +5360,9 @@ pub fn io_port_write8(port: i32, value: i32) {
 }
 pub fn io_port_write16(port: i32, value: i32) {
     unsafe {
+        if super::boot::ports_served(port) {
+            return super::boot::fw_cfg_select_item(value as u16);
+        }
         if super::acpi::serves(port, 16) {
             return super::acpi::acpi_port_write(port, 16, value);
         }

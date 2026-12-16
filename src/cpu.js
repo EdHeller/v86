@@ -1,10 +1,6 @@
 import {
     LOG_CPU, LOG_BIOS,
-    FW_CFG_SIGNATURE, FW_CFG_SIGNATURE_QEMU,
-    WASM_TABLE_SIZE, WASM_TABLE_OFFSET, FW_CFG_ID,
-    FW_CFG_RAM_SIZE, FW_CFG_NB_CPUS, FW_CFG_MAX_CPUS, FW_CFG_BOOT_MENU,
-    FW_CFG_NUMA, FW_CFG_FILE_DIR, FW_CFG_FILE_START,
-    FW_CFG_CUSTOM_START, FLAGS_DEFAULT,
+    WASM_TABLE_SIZE, WASM_TABLE_OFFSET, FLAGS_DEFAULT,
     MMAP_BLOCK_BITS, MMAP_BLOCK_SIZE, MMAP_MAX,
     REG_ESP, REG_EBP, REG_ESI, REG_EAX, REG_EBX, REG_ECX, REG_EDX, REG_EDI,
     REG_CS, REG_DS, REG_ES, REG_FS, REG_GS, REG_SS, CR0_PG, CR4_PAE, REG_LDTR,
@@ -47,7 +43,6 @@ import { VirtioInput } from "./virtio_input.js";
 import { VirtioBlk } from "./virtio_blk.js";
 import { Virtio9p, Virtio9pHandler, Virtio9pProxy } from "../lib/9p.js";
 
-import { load_kernel } from "./kernel.js";
 import { ParallelMachine } from "./parallel/machine.js";
 
 import {
@@ -74,13 +69,6 @@ import { BusConnector } from "./bus.js";
 const DUMP_GENERATED_WASM = false;
 const DUMP_UNCOMPILED_ASSEMBLY = false;
 
-/** QEMU's fw_cfg items of -kernel: [part, "addr" | "size" | "data"] */
-const FW_CFG_KERNEL_ITEMS = {
-    0x07: ["kernel", "addr"], 0x08: ["kernel", "size"], 0x11: ["kernel", "data"],
-    0x0A: ["initrd", "addr"], 0x0B: ["initrd", "size"], 0x12: ["initrd", "data"],
-    0x13: ["cmdline", "addr"], 0x14: ["cmdline", "size"], 0x15: ["cmdline", "data"],
-    0x16: ["setup", "addr"], 0x17: ["setup", "size"], 0x18: ["setup", "data"],
-};
 
 /** @constructor */
 export function CPU(bus, wm, stop_idling)
@@ -250,9 +238,14 @@ export function CPU(bus, wm, stop_idling)
     this.svga_dirty_bitmap_min_offset = view(Uint32Array, memory, 716, 1);
     this.svga_dirty_bitmap_max_offset = view(Uint32Array, memory, 720, 1);
 
-    this.fw_value = [];
-    this.fw_pointer = 0;
+    // the fw_cfg files (option ROMs, tables): kept by the core (src/rust/cpu/boot.rs), which answers fw_cfg; this
+    // array is a copy for the checks here
     this.option_roms = [];
+    this.option_roms.push = (...roms) =>
+    {
+        for(const rom of roms) this.option_rom_to_core(rom);
+        return Array.prototype.push.apply(this.option_roms, roms);
+    };
 
     this.io = undefined;
 
@@ -340,6 +333,46 @@ CPU.prototype.mmap_write128 = function(addr, value0, value1, value2, value3)
  * @param {Array.<number>|Uint8Array} blob
  * @param {number} offset
  */
+/**
+ * Copies bytes into memory the core allocated (v86_malloc), for a call that takes a pointer and a length; free it
+ * with v86_free after the call
+ * @param {Uint8Array} bytes
+ * @return {number}
+ */
+CPU.prototype.bytes_to_core = function(bytes)
+{
+    const at = this.wm.exports["v86_malloc"](Math.max(1, bytes.length)) >>> 0; // (first: it can grow the memory)
+    new Uint8Array(this.wasm_memory.buffer, at, bytes.length).set(bytes);
+    return at;
+};
+
+/** @param {{name: string, data: Uint8Array}} rom */
+CPU.prototype.option_rom_to_core = function(rom)
+{
+    const name = new TextEncoder().encode(rom.name);
+    const data = rom.data instanceof Uint8Array ? rom.data : new Uint8Array(rom.data);
+    const name_at = this.bytes_to_core(name), data_at = this.bytes_to_core(data);
+    this.wm.exports["option_rom_add"](name_at, name.length, data_at, data.length);
+    this.wm.exports["v86_free"](name_at);
+    this.wm.exports["v86_free"](data_at);
+};
+
+/**
+ * A kernel (bzImage), its initrd and command line into the core: fn(bz, bz_len, initrd, initrd_len, cmdline, cmdline_len)
+ * @param {string} fn
+ */
+CPU.prototype.kernel_to_core = function(fn, bzimage, initrd, cmdline)
+{
+    const bz = new Uint8Array(bzimage), rd = initrd ? new Uint8Array(initrd) : new Uint8Array(0);
+    const cmd = new TextEncoder().encode(cmdline || "");
+    const bz_at = this.bytes_to_core(bz), rd_at = this.bytes_to_core(rd), cmd_at = this.bytes_to_core(cmd);
+    const ok = this.wm.exports[fn](bz_at, bz.length, rd_at, rd.length, cmd_at, cmd.length);
+    this.wm.exports["v86_free"](bz_at);
+    this.wm.exports["v86_free"](rd_at);
+    this.wm.exports["v86_free"](cmd_at);
+    return ok;
+};
+
 CPU.prototype.write_blob = function(blob, offset)
 {
     dbg_assert(blob && blob.length >= 0);
@@ -666,7 +699,12 @@ CPU.prototype.get_state = function()
     state[60] = this.get_state_pic();
     state[61] = this.devices.sb16;
 
-    state[62] = this.fw_value;
+    // the selected fw_cfg item's bytes (src/rust/cpu/fw_cfg.rs)
+    {
+        const len = this.wm.exports["fw_cfg_selected_len"]() >>> 0;
+        const at = this.wm.exports["fw_cfg_selected_ptr"]() >>> 0;
+        state[62] = len ? new Uint8Array(this.wasm_memory.buffer, at, len).slice() : undefined;
+    }
 
     state[63] = this.get_state_ioapic();
 
@@ -897,11 +935,10 @@ CPU.prototype.set_state = function(state)
     this.devices.parallel0 && state[90] && this.devices.parallel0.set_state(state[90]);
     this.devices.parallel1 && state[91] && this.devices.parallel1.set_state(state[91]);
 
-    this.fw_value = state[62];
-    if(this.fw_value && this.fw_value.length !== undefined)
+    if(state[62] && state[62].length !== undefined)
     {
         // (selected again, read from its start: the read position was never part of a snapshot)
-        const item = this.fw_value;
+        const item = state[62];
         const at = this.wm.exports["fw_cfg_select"](item.length) >>> 0; // (first: it can grow the memory)
         new Uint8Array(this.wasm_memory.buffer, at, item.length).set(item);
     }
@@ -1221,6 +1258,9 @@ CPU.prototype.init = function(settings, device_bus)
 
     this.acpi_enabled[0] = +settings.acpi;
 
+    // the fw_cfg files and settings, and port 0x510, in the core (src/rust/cpu/boot.rs)
+    this.wm.exports["boot_setup"](!!settings.firmware_code, !!settings.bootmenu);
+
     // cores that take turns on this thread (src/rust/cpu/smp.rs); they need the APIC, so the ACPI tables
     let cores = settings.acpi ? Math.max(1, Math.min(8, settings.cpu_cores | 0 || 1)) : 1;
     // cpu_workers asked for, but no workers possible here (not cross-origin isolated, so no
@@ -1284,24 +1324,13 @@ CPU.prototype.init = function(settings, device_bus)
     {
         // UEFI: the kernel as QEMU's -kernel hands it over (fw_cfg setup,
         // kernel, initrd and command line items), started by OVMF's EFI stub loader
-        const image = new Uint8Array(settings.bzimage);
-        const setup_size = ((image[0x1F1] || 4) + 1) * 512;
-        const cmdline = new TextEncoder().encode((settings.cmdline || "") + "\0");
-        this.firmware.kernel = {
-            setup: image.subarray(0, setup_size),
-            kernel: image.subarray(setup_size),
-            initrd: settings.initrd ? new Uint8Array(settings.initrd) : new Uint8Array(0),
-            cmdline,
-        };
+        this.kernel_to_core("boot_firmware_kernel", settings.bzimage, settings.initrd, settings.cmdline);
     }
     else if(settings.bzimage)
     {
-        const option_rom = load_kernel(this.mem8, settings.bzimage, settings.initrd, settings.cmdline || "");
-
-        if(option_rom)
-        {
-            this.option_roms.push(option_rom);
-        }
+        // the setup code, kernel, initrd and command line into memory, the option ROM genroms/kernel.bin
+        this.kernel_to_core("boot_load_kernel", settings.bzimage, settings.initrd, settings.cmdline);
+        Array.prototype.push.call(this.option_roms, { name: "genroms/kernel.bin", data: new Uint8Array(0) });
     }
 
     io.register_read(0xB3, this, function()
@@ -1328,117 +1357,7 @@ CPU.prototype.init = function(settings, device_bus)
         // (src/rust/cpu/fw_cfg.rs), which answers this port; here for reads through JavaScript
         return this.wm.exports["fw_cfg_read"]();
     });
-    io.register_write(0x510, this, undefined, function(value)
-    {
-        // https://wiki.osdev.org/QEMU_fw_cfg
-        // https://github.com/qemu/qemu/blob/master/docs/specs/fw_cfg.txt
-
-        dbg_log("bios config port, index=" + h(value));
-
-        function i32(x)
-        {
-            return new Uint8Array(Int32Array.of(x).buffer);
-        }
-        function i64(low, high)
-        {
-            return new Uint8Array(Int32Array.of(low, high).buffer);
-        }
-
-        function to_be16(x)
-        {
-            return x >> 8 | x << 8 & 0xFF00;
-        }
-
-        function to_be32(x)
-        {
-            return x << 24 | x << 8 & 0xFF0000 | x >> 8 & 0xFF00 | x >>> 24;
-        }
-
-        this.fw_pointer = 0;
-
-        if(value === FW_CFG_SIGNATURE)
-        {
-            // Pretend to be qemu (for seabios)
-            this.fw_value = i32(FW_CFG_SIGNATURE_QEMU);
-        }
-        else if(this.firmware && this.firmware.kernel && FW_CFG_KERNEL_ITEMS[value] !== undefined)
-        {
-            const kernel = this.firmware.kernel;
-            const [part, what] = FW_CFG_KERNEL_ITEMS[value];
-            this.fw_value = what === "data" ? kernel[part] : i32(what === "size" ? kernel[part].length : 0);
-        }
-        else if(value === FW_CFG_ID)
-        {
-            // the traditional interface (revision 1): OVMF takes 0 for no fw_cfg
-            this.fw_value = i32(this.firmware ? 1 : 0);
-        }
-        else if(value === FW_CFG_RAM_SIZE)
-        {
-            this.fw_value = i64(this.memory_size[0], 0);
-        }
-        else if(value === FW_CFG_NB_CPUS)
-        {
-            this.fw_value = i32(1);
-        }
-        else if(value === FW_CFG_MAX_CPUS)
-        {
-            this.fw_value = i32(1);
-        }
-        else if(value === FW_CFG_BOOT_MENU)
-        {
-            this.fw_value = i32(+settings.bootmenu);
-        }
-        else if(value === FW_CFG_NUMA)
-        {
-            this.fw_value = new Uint8Array(16);
-        }
-        else if(value === FW_CFG_FILE_DIR)
-        {
-            const buffer_size = 4 + 64 * this.option_roms.length;
-            const buffer32 = new Int32Array(buffer_size);
-            const buffer8 = new Uint8Array(buffer32.buffer);
-
-            buffer32[0] = to_be32(this.option_roms.length);
-
-            for(let i = 0; i < this.option_roms.length; i++)
-            {
-                const { name, data } = this.option_roms[i];
-                const file_struct_ptr = 4 + 64 * i;
-
-                dbg_assert(FW_CFG_FILE_START + i < 0x10000);
-                buffer32[file_struct_ptr + 0 >> 2] = to_be32(data.length);
-                buffer32[file_struct_ptr + 4 >> 2] = to_be16(FW_CFG_FILE_START + i);
-
-                dbg_assert(name.length < 64 - 8);
-
-                for(let j = 0; j < name.length; j++)
-                {
-                    buffer8[file_struct_ptr + 8 + j] = name.charCodeAt(j);
-                }
-            }
-
-            this.fw_value = buffer8;
-        }
-        else if(value >= FW_CFG_CUSTOM_START && value < FW_CFG_FILE_START)
-        {
-            this.fw_value = i32(0);
-        }
-        else if(value >= FW_CFG_FILE_START && value - FW_CFG_FILE_START < this.option_roms.length)
-        {
-            const i = value - FW_CFG_FILE_START;
-            this.fw_value = this.option_roms[i].data;
-        }
-        else
-        {
-            dbg_log("Warning: Unimplemented fw index: " + h(value));
-            this.fw_value = i32(0);
-        }
-
-        // the item's bytes to the core, which reads them out
-        const item = this.fw_value;
-        const at = this.wm.exports["fw_cfg_select"](item.length) >>> 0; // (first: it can grow the memory)
-        new Uint8Array(this.wasm_memory.buffer, at, item.length).set(item);
-    });
+    // port 0x510 (the fw_cfg selector) is the core's: src/rust/cpu/boot.rs
 
     if(DEBUG)
     {

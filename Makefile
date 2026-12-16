@@ -91,7 +91,7 @@ CORE_FILES=cjs.js const.js io.js main.js lib.js buffer.js ide.js pci.js floppy.j
 	   acpi.js iso9660.js \
 	   state.js ne2k.js sb16.js virtio.js virtio_devices.js virtio_console.js virtio_net.js virtio_balloon.js virtio_rng.js virtio_blk.js virtio_snd.js virtio_input.js display.js graphics_adapter.js platform.js acpi_tables.js q35.js device_machine.js device_plugin.js usb/usb.js usb/usb_device.js usb/hid_tablet.js usb/mass_storage.js usb/uhci.js usb/ehci.js usb/xhci.js usb/machine.js usb/plugin.js audio_devices/machine.js audio_devices/hd_audio/codec.js audio_devices/hd_audio/controller.js audio_devices/hd_audio/plugin.js \
 	   bus.js log.js cpu.js \
-	   elf.js kernel.js parallel/relocate.js parallel/control.js parallel/machine.js
+	   elf.js parallel/relocate.js parallel/control.js parallel/machine.js
 LIB_FILES=9p.js filesystem.js marshall.js
 BROWSER_FILES=screen.js keyboard.js mouse.js speaker.js serial.js \
 	      network.js starter.js worker_bus.js dummy_screen.js ansi_screen.js \
