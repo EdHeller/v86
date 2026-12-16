@@ -213,6 +213,7 @@ unsafe fn bar_write(bdf: usize, offset: usize, mut written: i32) {
 /// The ports of the I/O BARs as a snapshot's configuration spaces have them (after they were restored)
 #[no_mangle]
 pub unsafe fn pci_restore_io_bars() {
+    super::acpi::update_pm_base();
     super::ports::map_reset();
     let b = bars();
     for bdf in 0..256 {
@@ -279,6 +280,7 @@ pub unsafe fn pci_port_write(port: i32, size: i32, value: i32) {
     if bdf == 0 && offset + bytes > pam - 1 && offset < pam + 7 {
         pci_update_pam();
     }
+    super::acpi::config_written(bdf);
 }
 
 /// The host bridge's programmable attribute map (the i440FX's PAM0-PAM6 at config 0x59-0x5F, the Q35 MCH's at
@@ -341,6 +343,9 @@ pub unsafe fn set_irq(bdf: usize, level: bool) {
 /// A PCI function's interrupt line (src/pci.js's raise_irq/lower_irq on the i440FX)
 #[no_mangle]
 pub unsafe fn pci_set_irq(bdf: i32, level: bool) { set_irq(bdf as usize & 0xFF, level) }
+
+/// a function's configuration space
+pub unsafe fn space(bdf: usize) -> &'static mut [i32; 64] { &mut pci().spaces[bdf] }
 
 /// a function's command register (bit 2: bus master)
 pub unsafe fn command(bdf: usize) -> i32 { pci().spaces[bdf][1] & 0xFFFF }

@@ -739,3 +739,16 @@ Progress (branch `Vibe-Claude-rust-only`):
   map from the restored spaces. Checked by booting buildroot with ne2k or virtio-net, virtio console and the IDE bus
   master: configuration spaces, the guest's /proc/ioports and lspci, the NIC up, and a snapshot round trip identical
   to Vibe-Claude-rust (but for the random MAC).
+- 2026-12-16 ACPI: the PCI hotplug registers (0xAE00-0xAE0C) and PIIX4's PMBA/PMREGMISC (UEFI) are the core's
+  (acpi.rs hotplug, update_pm_base after a configuration write of 00:01.3 and after a snapshot's PCI restore); acpi.js
+  registers no ports (register_pm, which Q35 calls, sets the core's base). The workers' forwarded port accesses go
+  through the machine core's dispatch (cpu.rs io_port_machine_read/write, from parallel/machine.js), so JavaScript
+  wrappers that only existed for them are not needed. io.js's port_read*/port_write* are the whole dispatch now (core,
+  then JavaScript); what the core calls for its fallback is js_port_*. Checked: tests/x64 acpi_hotplug_ports; buildroot
+  with acpi (ACPI messages, PM timer port, GPEs) identical to Vibe-Claude-rust; OVMF to its shell identical, the core's
+  PM base following PMBA (0xB000) and the timer counting.
+  Open issue (2026-12-16): tests/api/state.js fails rarely: about 3 in 126 runs on this branch hung after a restore
+  (twice waiting for the shell, once a guest kernel panic "Attempted to kill init"), a 9cbb5f24 build once stuck in
+  ISOLINUX's loading after a restore under load; Vibe-Claude-rust 0 in 48 (too few runs to tell the rates apart). The
+  case saves 2 s after start, so where in the boot it saves varies with the host's load. To do: save at a fixed guest
+  point and compare the state each core module saves with what it holds (which state is missing from snapshots).

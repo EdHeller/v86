@@ -449,7 +449,38 @@ IO.prototype.mmap_unregister_range = function(addr, size, owner)
     }
 };
 
-IO.prototype.port_write8 = function(port_addr, data)
+// A port access as the guest makes it: the core's devices first, then the ones here (src/rust/cpu/cpu.rs
+// io_port_machine_*, whose fallback is js_port_*: what the core calls)
+/** @param {number} port_addr @param {number} data */
+IO.prototype.port_write8 = function(port_addr, data) { this.port_access_write(port_addr, 8, data); };
+/** @param {number} port_addr @param {number} data */
+IO.prototype.port_write16 = function(port_addr, data) { this.port_access_write(port_addr, 16, data); };
+/** @param {number} port_addr @param {number} data */
+IO.prototype.port_write32 = function(port_addr, data) { this.port_access_write(port_addr, 32, data); };
+/** @param {number} port_addr @return {number} */
+IO.prototype.port_read8 = function(port_addr) { return this.port_access_read(port_addr, 8); };
+/** @param {number} port_addr @return {number} */
+IO.prototype.port_read16 = function(port_addr) { return this.port_access_read(port_addr, 16); };
+/** @param {number} port_addr @return {number} */
+IO.prototype.port_read32 = function(port_addr) { return this.port_access_read(port_addr, 32); };
+
+IO.prototype.port_access_read = function(port_addr, size)
+{
+    const core = this.cpu.wm && this.cpu.wm.exports["io_port_machine_read"];
+    if(core) return core(port_addr, size);
+    return size === 8 ? this.js_port_read8(port_addr) : size === 16 ? this.js_port_read16(port_addr) : this.js_port_read32(port_addr);
+};
+
+IO.prototype.port_access_write = function(port_addr, size, data)
+{
+    const core = this.cpu.wm && this.cpu.wm.exports["io_port_machine_write"];
+    if(core) return core(port_addr, size, data);
+    if(size === 8) this.js_port_write8(port_addr, data);
+    else if(size === 16) this.js_port_write16(port_addr, data);
+    else this.js_port_write32(port_addr, data);
+};
+
+IO.prototype.js_port_write8 = function(port_addr, data)
 {
     var entry = this.entry(port_addr);
 
@@ -463,7 +494,7 @@ IO.prototype.port_write8 = function(port_addr, data)
     return entry.write8.call(entry.device, data);
 };
 
-IO.prototype.port_write16 = function(port_addr, data)
+IO.prototype.js_port_write16 = function(port_addr, data)
 {
     var entry = this.entry(port_addr);
 
@@ -477,7 +508,7 @@ IO.prototype.port_write16 = function(port_addr, data)
     return entry.write16.call(entry.device, data);
 };
 
-IO.prototype.port_write32 = function(port_addr, data)
+IO.prototype.js_port_write32 = function(port_addr, data)
 {
     var entry = this.entry(port_addr);
 
@@ -491,7 +522,7 @@ IO.prototype.port_write32 = function(port_addr, data)
     return entry.write32.call(entry.device, data);
 };
 
-IO.prototype.port_read8 = function(port_addr)
+IO.prototype.js_port_read8 = function(port_addr)
 {
     var entry = this.entry(port_addr);
 
@@ -508,7 +539,7 @@ IO.prototype.port_read8 = function(port_addr)
     return value;
 };
 
-IO.prototype.port_read16 = function(port_addr)
+IO.prototype.js_port_read16 = function(port_addr)
 {
     var entry = this.entry(port_addr);
 
@@ -567,7 +598,7 @@ IO.prototype.port_read_block = function(port_addr, addr, count, size)
     return entry.read_block ? entry.read_block.call(entry.device, addr, count, size) : 0;
 };
 
-IO.prototype.port_read32 = function(port_addr)
+IO.prototype.js_port_read32 = function(port_addr)
 {
     var entry = this.entry(port_addr);
 

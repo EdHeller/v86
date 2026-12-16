@@ -565,6 +565,7 @@ CPU.prototype.wasm_patch = function()
     this.pci_set_bar = get_import("pci_set_bar");
     this.pci_set_rom = get_import("pci_set_rom");
     this.pci_restore_io_bars = get_import("pci_restore_io_bars");
+    this.acpi_set_pci = get_import("acpi_set_pci");
 
     this.get_acpi_addr = get_import("get_acpi_addr");
     this.acpi_init = get_import("acpi_init");

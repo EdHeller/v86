@@ -68,12 +68,13 @@ export class ParallelMachine
             const io = this.cpu.io;
             switch(ctl[slot + C.SLOT_KIND])
             {
-                case C.REQ_PORT_READ8: result = io.port_read8(a(0)); break;
-                case C.REQ_PORT_READ16: result = io.port_read16(a(0)); break;
-                case C.REQ_PORT_READ32: result = io.port_read32(a(0)); break;
-                case C.REQ_PORT_WRITE8: io.port_write8(a(0), a(1)); break;
-                case C.REQ_PORT_WRITE16: io.port_write16(a(0), a(1)); break;
-                case C.REQ_PORT_WRITE32: io.port_write32(a(0), a(1)); break;
+                // (the machine core's devices first, then src/io.js's: src/rust/cpu/cpu.rs io_port_machine_*)
+                case C.REQ_PORT_READ8: result = e["io_port_machine_read"](a(0), 8); break;
+                case C.REQ_PORT_READ16: result = e["io_port_machine_read"](a(0), 16); break;
+                case C.REQ_PORT_READ32: result = e["io_port_machine_read"](a(0), 32); break;
+                case C.REQ_PORT_WRITE8: e["io_port_machine_write"](a(0), 8, a(1)); break;
+                case C.REQ_PORT_WRITE16: e["io_port_machine_write"](a(0), 16, a(1)); break;
+                case C.REQ_PORT_WRITE32: e["io_port_machine_write"](a(0), 32, a(1)); break;
                 case C.REQ_MMAP_READ8: result = this.cpu.mmap_read8(a(0)); break;
                 case C.REQ_MMAP_READ32: result = this.cpu.mmap_read32(a(0)); break;
                 case C.REQ_MMAP_WRITE8: this.cpu.mmap_write8(a(0), a(1)); break;

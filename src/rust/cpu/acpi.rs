@@ -1,6 +1,6 @@
-// ACPI: the PM I/O block (PM1 status, enable and control, the PM timer) and the GPE registers, IRQ 9. Was part of
-// src/acpi.js, which keeps the PCI function, where the block is mapped, the hotplug registers and the snapshot
-// format. http://www.uefi.org/sites/default/files/resources/ACPI_6_1.pdf
+// ACPI: the PM I/O block (PM1 status, enable and control, the PM timer), the GPE registers, IRQ 9, the PCI
+// hotplug registers, and where the block is mapped (PIIX4's PMBA with the UEFI firmware). Was part of src/acpi.js,
+// which keeps the PCI function's registration and the snapshot format. http://www.uefi.org/sites/default/files/resources/ACPI_6_1.pdf
 
 use crate::cpu::cpu::{device_lower_irq, device_raise_irq, js};
 
@@ -123,12 +123,49 @@ unsafe fn register(port: i32, size: i32) -> Option<i32> {
 }
 
 #[inline]
-pub unsafe fn serves(port: i32, size: i32) -> bool { register(port, size).is_some() }
+pub unsafe fn serves(port: i32, size: i32) -> bool { register(port, size).is_some() || hotplug(port, size) }
+
+/// The PCI hotplug registers of the firmware's DSDT (the slot devices' _STA/_EJ0 and the GPE 1 handler read them): no
+/// slot is being inserted (PCIU, 0xAE00) or removed (PCID, 0xAE04), ejecting (0xAE08) does nothing, 0xAE0C reads 0.
+/// (All ones from PCIU/PCID made Linux's acpiphp "remove" every device: the IDE controller disappeared.)
+#[inline]
+unsafe fn hotplug(port: i32, size: i32) -> bool {
+    size == 32 && (port == 0xAE00 || port == 0xAE04 || port == 0xAE08 || port == 0xAE0C) && acpi().present != 0 && !super::parallel::WORKER
+}
+
+/// the PIIX4 power management function (00:01.3) whose PMBA maps the block (with the UEFI firmware), or -1
+static mut PCI_BDF: i32 = -1;
+
+#[no_mangle]
+pub unsafe fn acpi_set_pci(bdf: i32) {
+    PCI_BDF = bdf;
+    update_pm_base();
+}
+
+/// After a configuration write of function bdf (and after a snapshot's spaces were restored)
+pub unsafe fn config_written(bdf: usize) {
+    if PCI_BDF >= 0 && bdf == PCI_BDF as usize {
+        update_pm_base();
+    }
+}
+
+/// PIIX4: the PM block where PMBA (config 0x40, I/O, 64 bytes aligned) says, while PMREGMISC (0x80) enables it
+pub unsafe fn update_pm_base() {
+    if PCI_BDF < 0 {
+        return;
+    }
+    let space = super::pci::space(PCI_BDF as usize);
+    space[0x40 >> 2] = space[0x40 >> 2] & 0xFFC0 | 1;
+    acpi().pm_base = if space[0x80 >> 2] & 1 != 0 { space[0x40 >> 2] & 0xFFC0 } else { -1 };
+}
 
 /// The registers by port and access size (8, 16, 32), also for src/acpi.js
 #[no_mangle]
 pub unsafe fn acpi_port_read(port: i32, size: i32) -> i32 {
     let a = acpi();
+    if hotplug(port, size) {
+        return if port == 0xAE08 { -1 } else { 0 };
+    }
     if (0xAFE0..=0xAFE3).contains(&port) {
         return a.gpe[(port & 3) as usize] as i32;
     }
@@ -143,8 +180,11 @@ pub unsafe fn acpi_port_read(port: i32, size: i32) -> i32 {
 }
 
 #[no_mangle]
-pub unsafe fn acpi_port_write(port: i32, _size: i32, value: i32) {
+pub unsafe fn acpi_port_write(port: i32, size: i32, value: i32) {
     let a = acpi();
+    if hotplug(port, size) {
+        return;
+    }
     if (0xAFE0..=0xAFE3).contains(&port) {
         a.gpe[(port & 3) as usize] = value as u8;
         return;

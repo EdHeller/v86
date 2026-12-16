@@ -5252,6 +5252,24 @@ pub unsafe fn io_port_write_block(port: i32, phys: u32, count: u32, size: u32) -
     super::pit::JS_TIMERS_DUE = 0.0;
     js::io_port_write_block(port, phys, count, size).min(count)
 }
+/// A port access of a worker's CPU, forwarded to the machine's instance (src/parallel/machine.js): the core's devices,
+/// then JavaScript's
+#[no_mangle]
+pub fn io_port_machine_read(port: i32, size: i32) -> i32 {
+    match size {
+        8 => io_port_read8(port),
+        16 => io_port_read16(port),
+        _ => io_port_read32(port),
+    }
+}
+#[no_mangle]
+pub fn io_port_machine_write(port: i32, size: i32, value: i32) {
+    match size {
+        8 => io_port_write8(port, value),
+        16 => io_port_write16(port, value),
+        _ => io_port_write32(port, value),
+    }
+}
 pub fn io_port_read16(port: i32) -> i32 {
     unsafe {
         if super::vga_legacy::dispi_serves(port, 16) {
