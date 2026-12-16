@@ -880,3 +880,10 @@ Progress (branch `Vibe-Claude-rust-only`):
   cores, TPM, plus the paths no platform takes today: HPET, the non-QEMU ISA devices, several serial/parallel ports,
   sleep states, random APIC ids); tests/q35.mjs boots Alpine to the login prompt with SeaBIOS and with OVMF;
   suites passed. (tests/tpm.mjs not run: bios/libtpms.wasm is not here.)
+- 2026-12-16 HD Audio: the core's controller (src/rust/cpu/hda.rs) now serves the Q35 machine's ICH9 function too
+  (the core's PCI interrupt already routes Q35's PIRQs); src/audio_devices/hd_audio/controller.js keeps the PCI
+  function, the speaker glue and the snapshot format (unchanged, so snapshots taken with the JavaScript controller
+  restore into the core's), and its own controller (registers, CORB/RIRB, streams, timer) and codec.js are gone.
+  tests/devices/hd_audio.js takes MACHINE=q35 (with ACPI: a Q35 machine without it stops after SeaBIOS's banner,
+  as before this change) and hd_audio.asm finds 8086:293E as well. Checked: hd_audio on i440FX and Q35, a snapshot
+  saved and restored mid-playback on both, suites passed.

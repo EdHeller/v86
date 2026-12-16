@@ -1,4 +1,4 @@
-; HD Audio (audio_device "hd_audio") from a boot floppy: the controller found on PCI bus 0 (8086:2668), out of
+; HD Audio (audio_device "hd_audio") from a boot floppy: the controller found on PCI bus 0 (8086:2668, or 8086:293E on Q35), out of
 ; reset, the codec's vendor ID by the immediate command, the AFG's node count through the CORB and RIRB, the DAC
 ; set to stream 1 at full gain, then stream 0 plays a 2-entry list of 256 bytes each (a ramp) at 48 kHz, 16-bit
 ; stereo, until its first completion interrupt; the DMA position buffer then. Results on COM1 as 8 hex digits and
@@ -42,7 +42,7 @@ pm:
     mov ss, ax
     mov esp, 0x7C00
 
-    ; find 8086:2668 on bus 0
+    ; find 8086:2668 (ICH6, i440FX) or 8086:293E (ICH9, Q35) on bus 0
     xor ebx, ebx
 .scan:
     mov eax, ebx
@@ -54,6 +54,8 @@ pm:
     mov dx, 0xCFC
     in eax, dx
     cmp eax, 0x26688086
+    je .found
+    cmp eax, 0x293E8086
     je .found
     inc ebx
     cmp ebx, 32

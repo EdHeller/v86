@@ -24,6 +24,9 @@ const emulator = new V86({
     wasm_path: path.join(__dirname, "../../build/" + (TEST_RELEASE_BUILD ? "v86.wasm" : "v86-debug.wasm")),
     fda: { buffer: image.buffer },
     audio_device: "hd_audio",
+    // (MACHINE=q35: the ICH9 controller of the Q35 machine, which boots with ACPI)
+    machine_type: process.env.MACHINE || undefined,
+    acpi: process.env.MACHINE === "q35" || undefined,
     autostart: true,
     memory_size: 32 * 1024 * 1024,
     log_level: 0,

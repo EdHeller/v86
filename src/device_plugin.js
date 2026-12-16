@@ -200,8 +200,8 @@ export function device_handle(cpu, owner)
             },
             "on_transaction": handler => { cpu.usb_transaction = handler; },
         },
-        // the core's HD Audio controller (src/rust/cpu/hda.rs), on i440FX machines as xHCI's
-        "core_hda": cpu.devices.pci && cpu.devices.pci.q35 ? null : {
+        // the core's HD Audio controller (src/rust/cpu/hda.rs), on both machines
+        "core_hda": {
             "init": pci_id => cpu.wm.exports["hda_init"](pci_id),
             "reset": () => cpu.wm.exports["hda_reset"](),
             "set_mmio": base => cpu.wm.exports["hda_set_mmio"](base),

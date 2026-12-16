@@ -1,9 +1,9 @@
-// Intel High Definition Audio controller and its codec (src/audio_devices/hd_audio/controller.js, codec.js) on
-// i440FX machines: the registers in BAR0, the CORB and RIRB, the immediate command, the interrupts, the output
+// Intel High Definition Audio controller and its codec (were src/audio_devices/hd_audio/controller.js and codec.js),
+// on i440FX and Q35 machines: the registers in BAR0, the CORB and RIRB, the immediate command, the interrupts, the output
 // stream's buffer descriptor list played on the machine clock (LPIB, the DMA position buffer, completion
 // interrupts) and the samples through the codec's DAC (stream tag, channel, amplifier, pin). What it plays goes to
 // JavaScript (js::hda_event): the samples for the speaker and the stream's own bytes. The plugin keeps the PCI
-// function (identity, BAR, power management bytes), the snapshot format and, on Q35, its own controller.
+// function (identity, BAR, power management bytes) and the snapshot format.
 
 use crate::cpu::cpu::js;
 use crate::cpu::global_pointers::memory_size;
@@ -112,7 +112,7 @@ fn decode_format(fmt: u32) -> (f64, u32, u32) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// the codec (codec.js): a generic output codec, QEMU's hda-output
+// the codec (was codec.js): a generic output codec, QEMU's hda-output
 
 const VENDOR_ID: u32 = 0x1AF40012;
 const REVISION_ID: u32 = 0x00100101;
