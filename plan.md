@@ -768,3 +768,7 @@ Progress (branch `Vibe-Claude-rust-only`):
   saw no VIRTIO_F_VERSION_1 and failed (tests/virtio_gpu.mjs failed on Vibe-Claude-rust too). It answers the ROM's
   bytes only now. Checked: tests/virtio_gpu.mjs ok (x86_64, 1024x768 console); tests/q35.mjs ok (the IOAPIC route
   of the Q35 step, Alpine downloaded now); tests/graphics_adapter.mjs (vmware_svga) fb0 1280x800; suites passed.
+- 2026-12-16 virtio's memory-BAR transport is the core's too (virtio_pci.rs mmio_*: the display adapters' function,
+  all four capabilities in one BAR, byte by byte as virtio.js's range did; memory.rs asks it before JavaScript). The
+  device-specific configuration still goes to virtio.js (core_config, size | 0x100). Checked: tests/virtio_gpu.mjs ok
+  on x86_64 and x86, only the two device-config reads reach JavaScript; tests/q35.mjs ok; suites passed.

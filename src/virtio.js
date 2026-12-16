@@ -346,13 +346,24 @@ export function VirtIO(cpu, options)
 
     /** the core's transport (src/rust/cpu/virtio_pci.rs): its index there, or -1 */
     this.core = -1;
+    this.core_devcfg_offset = 0;
     /** @type {Object} the device whose model is the core's (it answers the core's requests for its backend) */
     this.model = null;
     const exports = cpu.wm && cpu.wm.exports;
-    if(exports && exports["virtio_pci_new"] && options.capability_bar === undefined)
+    if(exports && exports["virtio_pci_new"])
     {
         const index = exports["virtio_pci_new"]();
         if(index >= 0) this.use_core(index, options);
+        if(index >= 0 && options.capability_bar !== undefined)
+        {
+            // (the core decodes the capabilities' BAR where move_mmio says it is)
+            const offset = type => { const cap = capabilities.find(c => c.type === type); return cap ? cap.offset : -1; };
+            /** the device-specific configuration's offset in the BAR (core_config) */
+            this.core_devcfg_offset = offset(VIRTIO_PCI_CAP_DEVICE_CFG);
+            exports["virtio_pci_use_mmio"](index, options.capability_bar, this.mmio_size,
+                offset(VIRTIO_PCI_CAP_COMMON_CFG), offset(VIRTIO_PCI_CAP_NOTIFY_CFG),
+                offset(VIRTIO_PCI_CAP_ISR_CFG), offset(VIRTIO_PCI_CAP_DEVICE_CFG));
+        }
     }
 
     cpu.devices.pci.register_device(this);
@@ -455,6 +466,14 @@ VirtIO.prototype.core_event = function(kind, value)
  */
 VirtIO.prototype.core_config = function(offset, size, write, value)
 {
+    if(size & 0x100)
+    {
+        // (in the capabilities' memory BAR: as its range did, byte by byte)
+        const addr = this.mmio_base + this.core_devcfg_offset + offset | 0;
+        if(write) (size & 0xFF) === 8 ? this.mmio_write8(addr, value) : this.mmio_write32(addr, value);
+        else return (size & 0xFF) === 8 ? this.mmio_read8(addr) : this.mmio_read32(addr);
+        return 0;
+    }
     const field = this.core_devcfg.find(f => offset >= f.offset && offset < f.offset + f.bytes);
     if(!field) return write ? 0 : (size === 32 ? -1 : (1 << size) - 1);
     if(write)
@@ -1116,6 +1135,12 @@ VirtIO.prototype.init_capabilities = function(capabilities, shared_memory = [])
 VirtIO.prototype.move_mmio = function(base)
 {
     if(base === this.mmio_base) return;
+    if(this.core >= 0)
+    {
+        this.mmio_base = base;
+        this.cpu.wm.exports["virtio_pci_set_mmio"](this.core, base);
+        return;
+    }
     if(this.mmio_base) this.cpu.io.mmap_unregister(this.mmio_base, this.mmio_size);
     this.mmio_base = base;
     if(base)

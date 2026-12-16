@@ -21,6 +21,7 @@ mod ext {
     use crate::cpu::hda;
     use crate::cpu::xhci;
     use crate::cpu::firmware_rom as rom;
+    use crate::cpu::virtio_pci as virtio;
     #[inline(always)]
     pub unsafe fn mmap_read8(addr: u32) -> i32 {
         if rom::serves(addr) {
@@ -37,6 +38,9 @@ mod ext {
         }
         if hda::serves(addr) {
             return hda::read(addr, 1);
+        }
+        if virtio::mmio_serves(addr) {
+            return virtio::mmio_read8(addr);
         }
         JS_TIMERS_DUE = 0.0;
         ext_raw::mmap_read8(addr)
@@ -58,6 +62,9 @@ mod ext {
         if hda::serves(addr) {
             return hda::read(addr, 4);
         }
+        if virtio::mmio_serves(addr) {
+            return virtio::mmio_read32(addr);
+        }
         JS_TIMERS_DUE = 0.0;
         ext_raw::mmap_read32(addr)
     }
@@ -77,6 +84,11 @@ mod ext {
         }
         if hda::serves(addr) {
             return hda::write(addr, 1, value as u32);
+        }
+        if virtio::mmio_serves(addr) {
+            // (a notification can start a device's timer in JavaScript)
+            JS_TIMERS_DUE = 0.0;
+            return virtio::mmio_write8(addr, value);
         }
         JS_TIMERS_DUE = 0.0;
         ext_raw::mmap_write8(addr, value)
@@ -101,6 +113,12 @@ mod ext {
         }
         if hda::serves(addr) {
             return hda::write(addr, 2, value as u32 & 0xFFFF);
+        }
+        if virtio::mmio_serves(addr) {
+            // (as virtio.js's range: two byte writes)
+            JS_TIMERS_DUE = 0.0;
+            virtio::mmio_write8(addr, value & 0xFF);
+            return virtio::mmio_write8(addr + 1, value >> 8 & 0xFF);
         }
         JS_TIMERS_DUE = 0.0;
         ext_raw::mmap_write16(addr, value)
@@ -128,12 +146,16 @@ mod ext {
         if hda::serves(addr) {
             return hda::write(addr, 4, value as u32);
         }
+        if virtio::mmio_serves(addr) {
+            JS_TIMERS_DUE = 0.0;
+            return virtio::mmio_write32(addr, value);
+        }
         JS_TIMERS_DUE = 0.0;
         ext_raw::mmap_write32(addr, value)
     }
     #[inline(always)]
     pub unsafe fn mmap_write64(addr: u32, v0: i32, v1: i32) {
-        if vga::serves(addr) || vga::banked_serves(addr) || xhci::serves(addr) || hda::serves(addr) || rom::serves(addr) {
+        if vga::serves(addr) || vga::banked_serves(addr) || xhci::serves(addr) || hda::serves(addr) || rom::serves(addr) || virtio::mmio_serves(addr) {
             mmap_write32(addr, v0);
             return mmap_write32(addr + 4, v1);
         }
@@ -142,7 +164,7 @@ mod ext {
     }
     #[inline(always)]
     pub unsafe fn mmap_write128(addr: u32, v0: i32, v1: i32, v2: i32, v3: i32) {
-        if vga::serves(addr) || vga::banked_serves(addr) || xhci::serves(addr) || hda::serves(addr) || rom::serves(addr) {
+        if vga::serves(addr) || vga::banked_serves(addr) || xhci::serves(addr) || hda::serves(addr) || rom::serves(addr) || virtio::mmio_serves(addr) {
             mmap_write32(addr, v0);
             mmap_write32(addr + 4, v1);
             mmap_write32(addr + 8, v2);

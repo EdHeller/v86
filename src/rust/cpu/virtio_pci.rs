@@ -28,6 +28,14 @@ pub const F_NOTIFY_LEN: usize = 18;
 pub const F_DEVCFG_LEN: usize = 19;
 pub const F_PRESENT: usize = 20;
 pub const F_IRQ_LEVEL: usize = 21;
+/// the capabilities in a memory BAR: its number + 1 (0: one I/O BAR each), its base (set by virtio_pci_set_mmio as its
+/// device moves it), its size, each capability's offset in it, and a field's bytes written so far (with its offset)
+pub const F_MMIO_BAR: usize = 22;
+pub const F_MMIO_BASE: usize = 23;
+pub const F_MMIO_SIZE: usize = 24;
+pub const F_CAP_OFFSET: usize = 25; // 4
+pub const F_PENDING: usize = 29;
+pub const F_PENDING_AT: usize = 30;
 pub const DEVICE_FIELDS: usize = 32;
 // a queue's fields, from DEVICE_FIELDS + QUEUE_FIELDS * i, as VirtQueue
 pub const Q_SIZE: usize = 0;
@@ -56,6 +64,8 @@ pub const EVENT_DRIVER_OK: i32 = 2;
 
 static mut STATE: [[i32; FIELDS]; DEVICES] = [[0; FIELDS]; DEVICES];
 static mut USED: usize = 0;
+/// whether a device has its capabilities in a memory BAR
+static mut MMIO: bool = false;
 
 /// the common configuration's fields: (offset, bytes)
 const COMMON: [(u32, u32); 20] = [
@@ -126,6 +136,9 @@ pub unsafe fn find(port: i32) -> Option<(usize, usize, u32)> {
     for d in 0..USED {
         let f = &STATE[d];
         if f[F_PRESENT] == 0 {
+            continue;
+        }
+        if f[F_MMIO_BAR] != 0 {
             continue;
         }
         let bdf = f[F_BDF] as usize;
@@ -308,3 +321,151 @@ pub unsafe fn port_write(port: i32, size: i32, value: i32) {
 /// From a device model: the configuration changed (virtio.js's notify_config_changes)
 #[no_mangle]
 pub unsafe fn virtio_pci_config_changed(d: i32) { notify_config_changes(d as usize) }
+
+/// The capabilities of device `d` are in memory BAR `bar`, of `size` bytes, at these offsets in it
+#[no_mangle]
+pub unsafe fn virtio_pci_use_mmio(d: i32, bar: i32, size: i32, common: i32, notify: i32, isr: i32, devcfg: i32) {
+    let f = dev(d as usize);
+    f[F_MMIO_BAR] = bar + 1;
+    f[F_MMIO_SIZE] = size;
+    f[F_CAP_OFFSET..F_CAP_OFFSET + 4].copy_from_slice(&[common, notify, isr, devcfg]);
+    f[F_PENDING_AT] = -1;
+    MMIO = true;
+}
+
+/// Its device moved the memory BAR (0: unmapped)
+#[no_mangle]
+pub unsafe fn virtio_pci_set_mmio(d: i32, base: u32) { dev(d as usize)[F_MMIO_BASE] = base as i32; }
+
+/// The device whose memory BAR has `addr`, and the offset in it
+#[inline]
+#[allow(static_mut_refs)]
+unsafe fn mmio_find(addr: u32) -> Option<(usize, u32)> {
+    for d in 0..USED {
+        let f = &STATE[d];
+        if f[F_MMIO_BAR] == 0 || f[F_PRESENT] == 0 || f[F_MMIO_BASE] == 0 {
+            continue;
+        }
+        let off = addr.wrapping_sub(f[F_MMIO_BASE] as u32);
+        if off < f[F_MMIO_SIZE] as u32 {
+            return Some((d, off));
+        }
+    }
+    None
+}
+
+/// Whether the core answers this memory access (a capability BAR of a virtio device here)
+#[inline]
+pub unsafe fn mmio_serves(addr: u32) -> bool { MMIO && !super::parallel::WORKER && mmio_find(addr).is_some() }
+
+/// The field at `off` of a device's BAR: its capability, its offset in the capability, its offset in the BAR and its
+/// size (the device-specific configuration: virtio.js knows its fields)
+unsafe fn mmio_field(d: usize, off: u32) -> Option<(usize, u32, u32, u32)> {
+    let f = dev(d);
+    for cap in 0..4 {
+        let start = f[F_CAP_OFFSET + cap];
+        if start < 0 {
+            continue;
+        }
+        let start = start as u32;
+        let len = match cap {
+            0 => 56,
+            1 => f[F_NOTIFY_LEN] as u32,
+            2 => 1,
+            _ => f[F_DEVCFG_LEN] as u32,
+        };
+        if off < start || off >= start + len {
+            continue;
+        }
+        let at = off - start;
+        return match cap {
+            0 => COMMON.iter().find(|&&(o, b)| at >= o && at < o + b).map(|&(o, b)| (0, o, start + o, b)),
+            1 => Some((1, at & !1, start + (at & !1), 2)),
+            2 => Some((2, 0, start, 1)),
+            _ => Some((3, at, off, 1)),
+        };
+    }
+    None
+}
+
+/// A field's value (reading the ISR clears it)
+unsafe fn mmio_field_read(d: usize, cap: usize, at: u32) -> i32 {
+    match cap {
+        0 => {
+            let i = COMMON.iter().position(|&(o, _)| o == at).unwrap_or(COMMON.len() - 1);
+            common_read(d, i)
+        },
+        _ => read(d, cap, at, 32),
+    }
+}
+
+unsafe fn mmio_field_write(d: usize, cap: usize, at: u32, bytes: u32, value: i32) {
+    match cap {
+        0 => {
+            let i = COMMON.iter().position(|&(o, _)| o == at).unwrap_or(COMMON.len() - 1);
+            common_write(d, i, value);
+        },
+        _ => write(d, cap, at, 8 * bytes as i32, value),
+    }
+}
+
+/// devcfg: virtio.js's fields, byte by byte there too (size | MMIO_CONFIG)
+const MMIO_CONFIG: i32 = 0x100;
+
+pub unsafe fn mmio_read8(addr: u32) -> i32 {
+    let Some((d, off)) = mmio_find(addr) else { return 0 };
+    match mmio_field(d, off) {
+        Some((3, at, _, _)) => js::virtio_config(d as i32, at as i32, 8 | MMIO_CONFIG, false, 0),
+        Some((cap, at, start, _)) => mmio_field_read(d, cap, at) >> (8 * (off - start)) & 0xFF,
+        None => 0,
+    }
+}
+
+/// A byte of a field: a wider field takes effect with its last byte (16-bit writes arrive a byte at a time)
+pub unsafe fn mmio_write8(addr: u32, value: i32) {
+    let Some((d, off)) = mmio_find(addr) else { return };
+    match mmio_field(d, off) {
+        Some((3, at, _, _)) => {
+            js::virtio_config(d as i32, at as i32, 8 | MMIO_CONFIG, true, value & 0xFF);
+        },
+        Some((cap, at, start, bytes)) => {
+            let f = dev(d);
+            let k = off - start;
+            let pending = if k != 0 && f[F_PENDING_AT] == start as i32 { f[F_PENDING] & ((1 << (8 * k)) - 1) } else { 0 };
+            let pending = pending | (value & 0xFF) << (8 * k);
+            f[F_PENDING] = pending;
+            f[F_PENDING_AT] = start as i32;
+            if k == bytes - 1 {
+                mmio_field_write(d, cap, at, bytes, pending);
+            }
+        },
+        None => {},
+    }
+}
+
+pub unsafe fn mmio_read32(addr: u32) -> i32 {
+    if let Some((d, off)) = mmio_find(addr) {
+        match mmio_field(d, off) {
+            Some((3, at, _, _)) => return js::virtio_config(d as i32, at as i32, 32 | MMIO_CONFIG, false, 0),
+            Some((cap, at, start, 4)) if start == off => return mmio_field_read(d, cap, at),
+            _ => {},
+        }
+    }
+    mmio_read8(addr) | mmio_read8(addr + 1) << 8 | mmio_read8(addr + 2) << 16 | mmio_read8(addr + 3) << 24
+}
+
+pub unsafe fn mmio_write32(addr: u32, value: i32) {
+    if let Some((d, off)) = mmio_find(addr) {
+        match mmio_field(d, off) {
+            Some((3, at, _, _)) => {
+                js::virtio_config(d as i32, at as i32, 32 | MMIO_CONFIG, true, value);
+                return;
+            },
+            Some((cap, at, start, 4)) if start == off => return mmio_field_write(d, cap, at, 4, value),
+            _ => {},
+        }
+    }
+    for i in 0..4 {
+        mmio_write8(addr + i, value >> (8 * i) & 0xFF);
+    }
+}
