@@ -691,3 +691,8 @@ Progress (branch `Vibe-Claude-rust-only`):
   are "core device n" or "JavaScript handler n"; BAR moves update that table; JS devices register their ports
   as before through io.js until each of them moves. Then ACPI's hotplug registers (0xAE00-0xAE0C) and its PM
   block move follow it, and the remaining device wrappers (vmware, sb16, dma, vga's side) shrink to snapshots.
+- 2026-12-16 9cbb5f24 PCI's PAM (pci_update_pam) and interrupt routing (pci_set_irq) in the core; 15ee7007 the VMware
+  backdoor's clipboard and GETTIME in the core (events vmware-absolute-mouse, vmware-clipboard-guest; the core's
+  imports 36 -> 35; tests/devices/vmware extended with the clipboard both ways and GETTIME). Next: SB16 onto the
+  event queue (events widened to [kind, a, b, c]: its volume message has three values; the sb16_event import goes)
+  with DMA's unmask hook in the core; then pci.js's BAR moves together with io.js's port table.
