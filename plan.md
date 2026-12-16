@@ -704,3 +704,9 @@ Progress (branch `Vibe-Claude-rust-only`):
   now part of the suite script). VGA sub-steps left: 3 the Bochs VBE ports 0x1CE/0x1CF (SVGA modes, bank offset),
   4 update_vga_size/update_layers/text cells/cursor/fonts computed in the core as a display description (events
   with sizes, layers), 5 the drawing (screen_fill_buffer) for the Rust front end.
+- 2026-12-16 VGA sub-step 3: the Bochs VBE (dispi) ports 0x1CE/0x1CF/0x1D0 are the core's (vga_legacy.rs struct
+  Svga, dispi_port_read/write) and so is the banked window at 0xA0000 in VBE mode (memory.rs mmap_* through
+  banked_serves). vga.js's svga_* fields, dispi_index and screen_width are accessors on the core's struct; a mode set
+  reaches the display as the event SVGA_SIZE (set_size_graphical) in sync_from_core. tools/profile --check-draw
+  syncs before it compares (a mark in the slice of a mode set otherwise sees the old size). VGA modes A-F: 0 pixels
+  differ, the same hashes as Vibe-Claude-rust. Left: 4 the display description in the core, 5 the drawing.

@@ -190,6 +190,8 @@ let mark_index = 0, serial_from = 0, finished = false;
 function check_draw()
 {
     const vga = emulator && emulator.v86 && emulator.v86.cpu.devices.vga;
+    // (what the core's register writes of this slice asked of the display, as at the slice's end)
+    if(vga && vga.sync_from_core) vga.sync_from_core();
     if(!vga || !vga.graphical_mode || !vga.dest_buffet_offset) return "text";
     if(vga.svga_enabled)
     {

@@ -414,6 +414,8 @@ pub const EVENT_FONT_PLANE: i32 = 256;
 pub const EVENT_FONT_PAGE: i32 = 512;
 /// a deferred VBE disable was committed: the SVGA bank offset goes back to 0
 pub const EVENT_SVGA_OFF: i32 = 1024;
+/// VBE enabled: the screen's size is the SVGA's (vga.js set_size_graphical with svga_width, _height, _bpp)
+pub const EVENT_SVGA_SIZE: i32 = 2048;
 
 // (the layout is read by src/vga.js: 34 32-bit fields, then the other CRT controller registers at 136)
 #[repr(C)]
@@ -673,8 +675,9 @@ unsafe fn data_write(block: u8, index: i32, value: i32) {
                             let previous = r.attribute_mode;
                             r.attribute_mode = value;
                             if v.svga_enabled != 0 && r.dispi_enable_value & 1 == 0 {
-                                // the deferred VBE disable is committed (vga.js port1CF_write, index 4)
+                                // the deferred VBE disable is committed (dispi_port_write, index 4)
                                 v.svga_enabled = 0;
+                                svga().bank_offset = 0;
                                 r.events |= EVENT_SVGA_OFF;
                             }
                             let is_graphical = value & 1;
@@ -970,4 +973,170 @@ pub unsafe fn vga_port_write(port: i32, size: i32, value: i32) {
         0x3B5 | 0x3D5 => data_write(3, r.index_crtc, low),
         _ => {},
     }
+}
+
+
+// ── The Bochs VBE ("dispi") registers at ports 0x1CE (index) and 0x1CF/0x1D0 (data), 16 bits (was vga.js) ──
+// https://wiki.osdev.org/Bochs_VBE_Extensions
+
+const MAX_XRES: i32 = 2560;
+const MAX_YRES: i32 = 1600;
+const MAX_BPP: i32 = 32;
+
+/// (the layout is read by src/vga.js: its svga_* fields, dispi_index and screen_width are these)
+#[repr(C)]
+pub struct Svga {
+    dispi_index: i32,
+    version: i32,
+    width: i32,
+    height: i32,
+    bpp: i32,
+    /// the 64 KB bank at 0xA0000 in banked mode, in bytes
+    bank_offset: i32,
+    /// the display start from the X and Y offsets, in pixels
+    offset: i32,
+    offset_x: i32,
+    offset_y: i32,
+    /// the screen's current width (vga.js set_size_graphical writes it): the virtual width register reads it
+    screen_width: i32,
+}
+
+static mut SVGA: Svga = Svga {
+    dispi_index: 0,
+    version: 0xB0C5,
+    width: 0,
+    height: 0,
+    bpp: 32,
+    bank_offset: 0,
+    offset: 0,
+    offset_x: 0,
+    offset_y: 0,
+    screen_width: 0,
+};
+
+#[allow(static_mut_refs)]
+fn svga() -> &'static mut Svga { unsafe { &mut SVGA } }
+
+#[no_mangle]
+pub fn get_svga_addr() -> u32 { svga() as *mut Svga as u32 }
+
+/// Whether the core answers this dispi port access (16 bits, the machine's instance)
+#[inline]
+pub unsafe fn dispi_serves(port: i32, size: i32) -> bool {
+    (port == 0x1CE || port == 0x1CF || port == 0x1D0) && size == 16 && regs().present != 0 && !super::parallel::WORKER
+}
+
+#[no_mangle]
+pub unsafe fn dispi_port_read(port: i32) -> i32 {
+    let s = svga();
+    let r = regs();
+    if port == 0x1CE {
+        return s.dispi_index;
+    }
+    match s.dispi_index {
+        0 => s.version,
+        1 => if r.dispi_enable_value & 2 != 0 { MAX_XRES } else { s.width },
+        2 => if r.dispi_enable_value & 2 != 0 { MAX_YRES } else { s.height },
+        3 => if r.dispi_enable_value & 2 != 0 { MAX_BPP } else { s.bpp },
+        4 => r.dispi_enable_value,
+        5 => (s.bank_offset as u32 >> 16) as i32,
+        // the virtual width (1, not 0: SeaBIOS and Windows 98 divide by it)
+        6 => if s.screen_width != 0 { s.screen_width } else { 1 },
+        8 => s.offset_x,
+        9 => s.offset_y,
+        // the memory size in 64 KB banks
+        0x0A => (super::memory::vga_memory_size as usize / VGA_BANK_SIZE) as i32,
+        _ => 0xFF,
+    }
+}
+
+#[no_mangle]
+pub unsafe fn dispi_port_write(port: i32, value: i32) {
+    let s = svga();
+    let r = regs();
+    let v = vga();
+    if port == 0x1CE {
+        s.dispi_index = value;
+        return;
+    }
+    let was_enabled = v.svga_enabled != 0;
+    match s.dispi_index {
+        0 => {
+            if (0xB0C0..=0xB0C5).contains(&value) {
+                s.version = value;
+            }
+        },
+        1 => s.width = value.min(MAX_XRES),
+        2 => s.height = value.min(MAX_YRES),
+        3 => s.bpp = value,
+        4 => {
+            // enable, options
+            r.dispi_enable_value = value;
+            if value & 1 == 0 && v.svga_enabled != 0 && *super::global_pointers::flags & super::cpu::FLAG_VM != 0 {
+                // Win9x with the vbemp driver: its VDD virtualises the legacy VGA ports for a windowed DOS VM but not
+                // these, so the VGA BIOS's VBE disable leaks through while the rest of its mode set is virtualised.
+                // The disable waits for a legacy mode register write (the attribute mode, data_write); if none
+                // comes, the protected-mode display driver keeps the frame buffer
+            }
+            else {
+                v.svga_enabled = (value & 1 == 1) as i32;
+                if v.svga_enabled != 0 && value & 0x80 == 0 {
+                    // (not "no clear"): the frame buffer cleared
+                    std::ptr::write_bytes(super::memory::vga_mem8, 0, super::memory::vga_memory_size as usize);
+                }
+            }
+        },
+        5 => s.bank_offset = value << 16,
+        8 => {
+            if s.offset_x != value {
+                s.offset_x = value;
+                s.offset = s.offset_y * s.width + s.offset_x;
+                r.events |= EVENT_REDRAW;
+            }
+        },
+        9 => {
+            if s.offset_y != value {
+                s.offset_y = value;
+                s.offset = s.offset_y * s.width + s.offset_x;
+                r.events |= EVENT_REDRAW;
+            }
+        },
+        _ => {},
+    }
+
+    if v.svga_enabled != 0 && (s.width == 0 || s.height == 0) {
+        v.svga_enabled = 0;
+    }
+
+    if v.svga_enabled != 0 && s.dispi_index == 4 {
+        if !was_enabled {
+            s.offset = 0;
+            s.offset_x = 0;
+            s.offset_y = 0;
+        }
+        v.graphical_mode = 1;
+        r.events |= EVENT_MODE | EVENT_SVGA_SIZE;
+    }
+
+    if was_enabled && v.svga_enabled == 0 {
+        v.graphical_mode = r.attribute_mode & 1;
+        r.events |= EVENT_MODE | EVENT_SIZE | EVENT_FONT | EVENT_REDRAW;
+    }
+
+    if v.svga_enabled == 0 {
+        s.bank_offset = 0;
+    }
+    r.events |= EVENT_LAYERS;
+}
+
+/// 0xA0000-0xBFFFF in VBE banked mode: the frame buffer's 64 KB bank
+#[inline]
+pub unsafe fn banked_serves(addr: u32) -> bool {
+    (0xA0000..0xC0000).contains(&addr) && vga().present != 0 && vga().svga_enabled != 0 && !super::parallel::WORKER
+}
+pub unsafe fn banked_read8(addr: u32) -> i32 {
+    super::memory::read8((addr - 0xA0000 | svga().bank_offset as u32).wrapping_add(super::memory::VGA_LFB_ADDRESS))
+}
+pub unsafe fn banked_write8(addr: u32, value: i32) {
+    super::memory::write8((addr - 0xA0000 | svga().bank_offset as u32).wrapping_add(super::memory::VGA_LFB_ADDRESS), value)
 }

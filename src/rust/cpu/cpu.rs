@@ -5254,6 +5254,9 @@ pub unsafe fn io_port_write_block(port: i32, phys: u32, count: u32, size: u32) -
 }
 pub fn io_port_read16(port: i32) -> i32 {
     unsafe {
+        if super::vga_legacy::dispi_serves(port, 16) {
+            return super::vga_legacy::dispi_port_read(port);
+        }
         if super::acpi::serves(port, 16) {
             return super::acpi::acpi_port_read(port, 16);
         }
@@ -5362,6 +5365,9 @@ pub fn io_port_write8(port: i32, value: i32) {
 }
 pub fn io_port_write16(port: i32, value: i32) {
     unsafe {
+        if super::vga_legacy::dispi_serves(port, 16) {
+            return super::vga_legacy::dispi_port_write(port, value);
+        }
         if super::boot::ports_served(port) {
             return super::boot::fw_cfg_select_item(value as u16);
         }

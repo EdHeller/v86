@@ -521,6 +521,9 @@ CPU.prototype.wasm_patch = function()
 
     this.get_vga_legacy_addr = get_import("get_vga_legacy_addr");
     this.vga_legacy_init = get_import("vga_legacy_init");
+    this.get_svga_addr = get_import("get_svga_addr");
+    this.dispi_port_read = get_import("dispi_port_read");
+    this.dispi_port_write = get_import("dispi_port_write");
 
     this.virtio_chain_addr = get_import("virtio_chain_addr");
     this.virtio_read_chain = get_import("virtio_read_chain");

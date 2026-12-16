@@ -70,10 +70,15 @@ const VGA_REG_FIELDS = [
     "preset_row_scan", "max_scan_line", "start_address", "offset_register", "underline_location_register",
     "crtc_mode", "port_3DA_value",
 ];
+// struct Svga in src/rust/cpu/vga_legacy.rs: the Bochs VBE (dispi) registers, whose ports the core answers
+const VGA_SVGA_FIELDS = [
+    "dispi_index", "svga_version", "svga_width", "svga_height", "svga_bpp", "svga_bank_offset", "svga_offset",
+    "svga_offset_x", "svga_offset_y", "screen_width",
+];
 const VGA_REG_EVENTS = 32;
 const VGA_EVENT_REDRAW = 1, VGA_EVENT_REPLOT = 2, VGA_EVENT_CURSOR = 4, VGA_EVENT_CURSOR_SCANLINE = 8,
     VGA_EVENT_SIZE = 16, VGA_EVENT_LAYERS = 32, VGA_EVENT_MODE = 64, VGA_EVENT_FONT = 128, VGA_EVENT_FONT_PLANE = 256,
-    VGA_EVENT_FONT_PAGE = 512, VGA_EVENT_SVGA_OFF = 1024;
+    VGA_EVENT_FONT_PAGE = 512, VGA_EVENT_SVGA_OFF = 1024, VGA_EVENT_SVGA_SIZE = 2048;
 const VGA_CORE_DIRTY_MIN = 14, VGA_CORE_DIRTY_MAX = 15, VGA_CORE_TEXT_DIRTY = 16;
 const VGA_CORE_TEXT_BITS = 72;
 const VGA_CORE_MEMORY = 72 + 4096;
@@ -99,6 +104,13 @@ export function VGAScreen(cpu, bus, screen, vga_memory_size)
         Object.defineProperty(this, name, {
             get: () => new Int32Array(cpu.wasm_memory.buffer, core_base, VGA_CORE_FIELDS.length)[index],
             set: value => { new Int32Array(cpu.wasm_memory.buffer, core_base, VGA_CORE_FIELDS.length)[index] = value; },
+        });
+    });
+    const svga_base = cpu.get_svga_addr();
+    VGA_SVGA_FIELDS.forEach((name, index) => {
+        Object.defineProperty(this, name, {
+            get: () => new Int32Array(cpu.wasm_memory.buffer, svga_base, VGA_SVGA_FIELDS.length)[index],
+            set: value => { new Int32Array(cpu.wasm_memory.buffer, svga_base, VGA_SVGA_FIELDS.length)[index] = value; },
         });
     });
     let views_of = null, views = null;
@@ -999,8 +1011,11 @@ VGAScreen.prototype.sync_from_core = function()
         regs[VGA_REG_EVENTS] = 0;
         // (the register writes are the core's, src/rust/cpu/vga_legacy.rs: here what the display follows, in the
         // order the handlers here did it)
-        if(events & VGA_EVENT_SVGA_OFF) this.svga_bank_offset = 0;
         if(events & VGA_EVENT_MODE) this.screen.set_mode(!!this.graphical_mode);
+        if(events & VGA_EVENT_SVGA_SIZE)
+        {
+            this.set_size_graphical(this.svga_width, this.svga_height, this.svga_width, this.svga_height, this.svga_bpp);
+        }
         if(events & VGA_EVENT_SIZE) this.update_vga_size();
         if(events & VGA_EVENT_LAYERS) this.update_layers();
         if(events & VGA_EVENT_REPLOT) this.complete_replot();
@@ -2302,203 +2317,26 @@ VGAScreen.prototype.port3DA_read = function()
     return value;
 };
 
+// The Bochs VBE (dispi) ports are the core's (src/rust/cpu/vga_legacy.rs dispi_port_read/write); these are for
+// the accesses it leaves to this instance (a worker's)
 VGAScreen.prototype.port1CE_read = function()
 {
-    return this.dispi_index;
+    return this.cpu.dispi_port_read(0x1CE);
 };
 
 VGAScreen.prototype.port1CE_write = function(value)
 {
-    this.dispi_index = value;
+    this.cpu.dispi_port_write(0x1CE, value);
 };
 
 VGAScreen.prototype.port1CF_write = function(value)
 {
-    dbg_log("1CF / dispi write " + h(this.dispi_index) + ": " + h(value), LOG_VGA);
-
-    const was_enabled = this.svga_enabled;
-
-    switch(this.dispi_index)
-    {
-        case 0:
-            if(value >= 0xB0C0 && value <= 0xB0C5)
-            {
-                this.svga_version = value;
-            }
-            else
-            {
-                dbg_log("Invalid version value: " + h(value), LOG_VGA);
-            }
-            break;
-        case 1:
-            this.svga_width = value;
-            if(this.svga_width > MAX_XRES)
-            {
-                dbg_log("svga_width reduced from " + this.svga_width + " to " + MAX_XRES, LOG_VGA);
-                this.svga_width = MAX_XRES;
-            }
-            break;
-        case 2:
-            this.svga_height = value;
-            if(this.svga_height > MAX_YRES)
-            {
-                dbg_log("svga_height reduced from " + this.svga_height + " to " + MAX_YRES, LOG_VGA);
-                this.svga_height = MAX_YRES;
-            }
-            break;
-        case 3:
-            this.svga_bpp = value;
-            break;
-        case 4:
-            // enable, options
-            this.dispi_enable_value = value;
-            if(!(value & 1) && this.svga_enabled && (this.cpu.flags[0] & FLAG_VM))
-            {
-                // XXX: hack to make cmd.exe work on Win9x with vbemp driver:
-                // Win9x's VDD virtualises the legacy VGA ports for a windowed
-                // DOS VM but not the dispi ports, so vgabios's VBE disable
-                // leaks through while the rest of its mode-set is virtualised.
-                // Defer the actual disable until a legacy mode register write
-                // reaches us (see port3C0_write); if it never does, the
-                // protected-mode display driver still owns the framebuffer.
-            }
-            else
-            {
-                this.svga_enabled = (value & 1) === 1;
-                if(this.svga_enabled && (value & 0x80) === 0)
-                {
-                    this.svga_memory.fill(0);
-                }
-            }
-            break;
-        case 5:
-            dbg_log("SVGA bank offset: " + h(value << 16), LOG_VGA);
-            this.svga_bank_offset = value << 16;
-            break;
-        case 8:
-            // x offset
-            dbg_log("SVGA X offset: " + h(value), LOG_VGA);
-            if(this.svga_offset_x !== value)
-            {
-                this.svga_offset_x = value;
-                this.svga_offset = this.svga_offset_y * this.svga_width + this.svga_offset_x;
-                this.complete_redraw();
-            }
-            break;
-        case 9:
-            // y offset
-            dbg_log("SVGA Y offset: " + h(value * this.svga_width) + " y=" + h(value), LOG_VGA);
-            if(this.svga_offset_y !== value)
-            {
-                this.svga_offset_y = value;
-                this.svga_offset = this.svga_offset_y * this.svga_width + this.svga_offset_x;
-                this.complete_redraw();
-            }
-            break;
-        default:
-            dbg_log("Unimplemented dispi write index: " + h(this.dispi_index), LOG_VGA);
-    }
-
-    if(this.svga_enabled && (!this.svga_width || !this.svga_height))
-    {
-        dbg_log("SVGA: disabled because of invalid width/height: " + this.svga_width + "x" + this.svga_height, LOG_VGA);
-        this.svga_enabled = false;
-    }
-
-    dbg_assert(this.svga_bpp !== 4, "unimplemented svga bpp: 4");
-    dbg_assert(this.svga_bpp === 4 || this.svga_bpp === 8 ||
-               this.svga_bpp === 15 || this.svga_bpp === 16 ||
-               this.svga_bpp === 24 || this.svga_bpp === 32,
-               "unexpected svga bpp: " + this.svga_bpp);
-
-    if(this.svga_enabled)
-    {
-        dbg_log("SVGA: enabled, " + this.svga_width + "x" + this.svga_height + "x" + this.svga_bpp, LOG_VGA);
-    }
-    else
-    {
-        dbg_log("SVGA: disabled", LOG_VGA);
-    }
-
-    if(this.svga_enabled && this.dispi_index === 4)
-    {
-        if(!was_enabled)
-        {
-            this.svga_offset = 0;
-            this.svga_offset_x = 0;
-            this.svga_offset_y = 0;
-        }
-
-        this.graphical_mode = true;
-        this.screen.set_mode(this.graphical_mode);
-        this.set_size_graphical(this.svga_width, this.svga_height, this.svga_width, this.svga_height, this.svga_bpp);
-    }
-
-    if(was_enabled && !this.svga_enabled)
-    {
-        const is_graphical = (this.attribute_mode & 0x1) !== 0;
-        this.graphical_mode = is_graphical;
-        this.screen.set_mode(is_graphical);
-        this.update_vga_size();
-        this.set_font_bitmap(false);
-        this.complete_redraw();
-    }
-
-    if(!this.svga_enabled)
-    {
-        this.svga_bank_offset = 0;
-    }
-
-    this.update_layers();
+    this.cpu.dispi_port_write(0x1CF, value);
 };
 
 VGAScreen.prototype.port1CF_read = function()
 {
-    dbg_log("1CF / dispi read " + h(this.dispi_index), LOG_VGA);
-    return this.svga_register_read(this.dispi_index);
-};
-
-VGAScreen.prototype.svga_register_read = function(n)
-{
-    switch(n)
-    {
-        case 0:
-            return this.svga_version;
-        case 1:
-            return this.dispi_enable_value & 2 ? MAX_XRES : this.svga_width;
-        case 2:
-            return this.dispi_enable_value & 2 ? MAX_YRES : this.svga_height;
-        case 3:
-            return this.dispi_enable_value & 2 ? MAX_BPP : this.svga_bpp;
-        case 4:
-            return this.dispi_enable_value;
-        case 5:
-            return this.svga_bank_offset >>> 16;
-        case 6:
-            // virtual width
-            if(this.screen_width)
-            {
-                return this.screen_width;
-            }
-            else
-            {
-                return 1; // seabios/windows98 divide exception
-            }
-            break;
-
-        case 8:
-            // x offset
-            return this.svga_offset_x;
-        case 9:
-            return this.svga_offset_y;
-        case 0x0A:
-            // memory size in 64 kilobyte banks
-            return this.vga_memory_size / VGA_BANK_SIZE | 0;
-        default:
-            dbg_log("Unimplemented dispi read index: " + h(this.dispi_index), LOG_VGA);
-    }
-
-    return 0xFF;
+    return this.cpu.dispi_port_read(0x1CF);
 };
 
 /**

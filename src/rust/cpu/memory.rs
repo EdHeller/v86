@@ -29,6 +29,9 @@ mod ext {
         if vga::serves(addr) {
             return vga::read8(addr);
         }
+        if vga::banked_serves(addr) {
+            return vga::banked_read8(addr);
+        }
         if xhci::serves(addr) {
             return xhci::read8(addr);
         }
@@ -45,6 +48,9 @@ mod ext {
         }
         if vga::serves(addr) {
             return vga::read8(addr) | vga::read8(addr + 1) << 8 | vga::read8(addr + 2) << 16 | vga::read8(addr + 3) << 24;
+        }
+        if vga::banked_serves(addr) {
+            return vga::banked_read8(addr) | vga::banked_read8(addr + 1) << 8 | vga::banked_read8(addr + 2) << 16 | vga::banked_read8(addr + 3) << 24;
         }
         if xhci::serves(addr) {
             return xhci::read32(addr);
@@ -63,6 +69,9 @@ mod ext {
         if vga::serves(addr) {
             return vga::write8(addr, value);
         }
+        if vga::banked_serves(addr) {
+            return vga::banked_write8(addr, value);
+        }
         if xhci::serves(addr) {
             return xhci::write(addr, 1, value as u32);
         }
@@ -80,6 +89,10 @@ mod ext {
         if vga::serves(addr) {
             vga::write8(addr, value & 0xFF);
             return vga::write8(addr + 1, value >> 8 & 0xFF);
+        }
+        if vga::banked_serves(addr) {
+            vga::banked_write8(addr, value & 0xFF);
+            return vga::banked_write8(addr + 1, value >> 8 & 0xFF);
         }
         if xhci::serves(addr) {
             // (as xhci.js's range: two byte writes)
@@ -103,6 +116,12 @@ mod ext {
             }
             return;
         }
+        if vga::banked_serves(addr) {
+            for i in 0..4 {
+                vga::banked_write8(addr + i, value >> (8 * i) & 0xFF);
+            }
+            return;
+        }
         if xhci::serves(addr) {
             return xhci::write(addr, 4, value as u32);
         }
@@ -114,7 +133,7 @@ mod ext {
     }
     #[inline(always)]
     pub unsafe fn mmap_write64(addr: u32, v0: i32, v1: i32) {
-        if vga::serves(addr) || xhci::serves(addr) || hda::serves(addr) || rom::serves(addr) {
+        if vga::serves(addr) || vga::banked_serves(addr) || xhci::serves(addr) || hda::serves(addr) || rom::serves(addr) {
             mmap_write32(addr, v0);
             return mmap_write32(addr + 4, v1);
         }
@@ -123,7 +142,7 @@ mod ext {
     }
     #[inline(always)]
     pub unsafe fn mmap_write128(addr: u32, v0: i32, v1: i32, v2: i32, v3: i32) {
-        if vga::serves(addr) || xhci::serves(addr) || hda::serves(addr) || rom::serves(addr) {
+        if vga::serves(addr) || vga::banked_serves(addr) || xhci::serves(addr) || hda::serves(addr) || rom::serves(addr) {
             mmap_write32(addr, v0);
             mmap_write32(addr + 4, v1);
             mmap_write32(addr + 8, v2);
