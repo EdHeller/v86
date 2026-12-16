@@ -816,3 +816,21 @@ Progress (branch `Vibe-Claude-rust-only`):
   same region lists as Vibe-Claude-rust's lib/filesystem.js (its debug asserts stripped: it can leave a list unsorted,
   which the core reproduces), and a state round trip; tests/devices/virtio_9p.js as on Vibe-Claude-rust (File Locks
   passes; Statfs, Xattr x2 and capabilities fail there too, allowed); tests/x64/issues/fs_* pass; suites passed.
+- 2026-12-16 9p/filesystem, second slice: the inode table is the core's (src/rust/fs9p.rs): inodes (all numbers
+  JavaScript numbers), directory entries in insertion order (as a Map), the mounts and their backtrack maps, the qid
+  counter (shared by mounted filesystems), sizes; create, search, SearchPath, link/unlink, divert, copy_inode,
+  forwarders across mounts, GetParent/GetFullPath, recursive list/delete, FillDirectory's entries, caps. lib/
+  filesystem.js keeps the data (inodedata, storage), Read/Write, Rename's orchestration and the snapshot format; an
+  Inode is a handle (fields as accessors). Behaviour kept down to the baseline's quirks: copy_inode/divert share one
+  qid object between two inodes (an Rc cell here), a forwarder to a foreign directory without a parent keeps
+  foreign_id undefined (-1 in the core, undefined to JavaScript), the inode lookups that threw there throw here (a
+  panic, or GetFullPath's TypeError). new FS(storage, qidcounter, core) needs the core: tests/x64/issues/fs_* get one
+  from a stopped emulator (fs_core.mjs). Checked: a random-operation harness (creates, links, unlinks, renames within
+  and across mounts, mounts, reads/writes/resizes, attributes, caps, recursive deletes, a state round trip) gives
+  the same results and the same whole inode tables, data and mounts as Vibe-Claude-rust's lib/filesystem.js (asserts
+  stripped) over 12 seeds x 16000 steps; the harness keeps to what the kernel sends (no "."/".."/existing names on
+  create, no linked directories, directories reachable from the root: orphaned ones' ".." chains can loop, which the
+  baseline's GetFullPath never leaves) and stops a round where the baseline threw part way. The lock harness still
+  matches; virtio_9p.js as before (the same 4 allowed failures); buildroot on the 9p root (guest mkdir, writes, hard
+  and symbolic links, rename, mknod, rm, host create_file/read_file, a snapshot round trip) identical to the
+  baseline; suites passed. Not yet: core filesystems are never freed (one per emulator; FS objects are kept per core).

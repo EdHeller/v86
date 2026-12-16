@@ -6,10 +6,12 @@
 import assert from "node:assert/strict";
 import { FS } from "../../../lib/filesystem.js";
 import { MemoryFileStorage } from "../../../src/browser/filestorage.js";
+import { fs_core } from "./fs_core.mjs";
 
 process.on("unhandledRejection", exn => { throw exn; });
 
-const fs = new FS(new MemoryFileStorage());
+const { core, destroy } = await fs_core();
+const fs = new FS(new MemoryFileStorage(), undefined, core);
 
 await fs.CreateBinaryFile("empty", 0, new Uint8Array(0));
 await fs.CreateBinaryFile("full", 0, new Uint8Array([1, 2, 3]));
@@ -22,3 +24,5 @@ assert.notEqual(empty, null, "empty file must not be reported as missing (V86.re
 assert.equal(empty.length, 0);
 
 assert.equal(await fs.read_file("/does-not-exist"), null, "missing files still return null");
+
+destroy();

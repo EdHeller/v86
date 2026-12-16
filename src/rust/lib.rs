@@ -10,6 +10,7 @@ pub mod js_api;
 pub mod net;
 pub mod net_tcp;
 pub mod fs_lock;
+pub mod fs9p;
 pub mod profiler;
 
 mod analysis;

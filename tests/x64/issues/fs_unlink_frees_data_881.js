@@ -6,11 +6,13 @@
 import assert from "node:assert/strict";
 import { FS } from "../../../lib/filesystem.js";
 import { MemoryFileStorage } from "../../../src/browser/filestorage.js";
+import { fs_core } from "./fs_core.mjs";
 
 process.on("unhandledRejection", exn => { throw exn; });
 
 const storage = new MemoryFileStorage();
-const fs = new FS(storage);
+const { core, destroy } = await fs_core();
+const fs = new FS(storage, undefined, core);
 
 const data = new Uint8Array(1 << 20).fill(0x42);
 await fs.CreateBinaryFile("big", 0, data);
@@ -24,3 +26,5 @@ fs.CloseInode(id);                              // last reference goes away
 assert.equal(fs.SearchPath("/big").id, -1, "the name is gone");
 const retained = (fs.inodedata[id] ? fs.inodedata[id].length : 0) + storage.filedata.size;
 assert.equal(retained, 0, "no file data may stay in memory after unlink + close");
+
+destroy();
