@@ -919,3 +919,19 @@ Progress (branch `Vibe-Claude-rust-only`):
   20000-30000 random 8/16/32-bit writes (BARs incl. sizing, command, ROM, PAM, every function) on i440FX and Q35
   with xHCI, HD Audio and ne2k: the same 256 configuration spaces and the same BAR moves; tests/q35.mjs with
   SeaBIOS and UEFI, tests/usb.mjs (xHCI on both machines, UHCI on Q35), hd_audio on both; suites passed.
+- 2026-12-16 virtio.js: its JavaScript ring accessors (get_descriptor, the avail/used ring getters and setters, the
+  ring size constants) were unused since the rings moved to the core (src/rust/cpu/virtio.rs): removed (only
+  avail_get_idx, for the wrap fix, stays). Checked: virtio_9p (the same 4 allowed failures), virtio_balloon,
+  virtio_console, Closure 0 errors, suites passed.
+- 2026-12-16 Surveyed what is left (next steps, largest first):
+  - src/graphics_adapters/vga_core.js (2790 lines): the display adapter plugins (bochs_vga, the SVGA II,
+    virtio-vga) still carry their own JavaScript VGA; src/vga.js, whose state is the core's, is not created when a
+    plugin is. Same snapshot format (get_state/set_state field for field), but they have drifted: the plugins'
+    frame buffer is device memory (mmio_ram) behind a movable BAR0 and they draw as a DisplaySource on the display
+    hub's vblank, src/vga.js keeps the LFB fixed at 0xE0000000 and draws through its own screen. The step: give
+    src/vga.js the movable mmio_ram LFB and the DisplaySource interface, then hand it to the plugins through the
+    plugin handle (core_vga) instead of vga_core.js.
+  - io.js, pci.js's device registration, ide.js/virtio.js remainders, device_machine/device_plugin: the glue that
+    JavaScript devices (plugins, graphics adapters) register through; it goes when those devices do.
+  - buffer.js, browser/*, lib/filesystem.js's storage side: the host's side (fetch, files, IndexedDB): stays
+    JavaScript by design (the page API's binds).

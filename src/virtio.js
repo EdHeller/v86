@@ -43,21 +43,7 @@ export const VIRTIO_F_RING_INDIRECT_DESC = 28;
 export const VIRTIO_F_RING_EVENT_IDX = 29;
 export const VIRTIO_F_VERSION_1 = 32;
 
-// Queue struct sizes.
-
-// Size (bytes) of the virtq_desc struct per queue size.
-const VIRTQ_DESC_ENTRYSIZE = 16;
-// Size (bytes) of the virtq_avail struct ignoring ring entries.
-const VIRTQ_AVAIL_BASESIZE = 6;
-// Size (bytes) of the virtq_avail struct per queue size.
-const VIRTQ_AVAIL_ENTRYSIZE = 2;
-// Size (bytes) of the virtq_used struct ignoring ring entries.
-const VIRTQ_USED_BASESIZE = 6;
-// Size (bytes) of the virtq_desc struct per queue size.
-const VIRTQ_USED_ENTRYSIZE = 8;
-// Mask for wrapping the idx field of the virtq_used struct so that the value
-// naturally overflows after 65535 (idx is a word).
-const VIRTQ_IDX_MASK = 0xFFFF;
+// (the rings' layout: src/rust/cpu/virtio.rs)
 
 // Queue flags.
 
@@ -1103,74 +1089,9 @@ VirtQueue.prototype.notify_me_after = function(num_skipped_requests)
     this.cpu.virtio_notify_me_after(this.used_addr, this.avail_addr, this.size, num_skipped_requests);
 };
 
-/**
- * @param {number} table_address The physical address of the start of the desc table.
- * @param {number} i
- */
-VirtQueue.prototype.get_descriptor = function(table_address, i)
-{
-    return {
-        addr_low: this.cpu.read32s(table_address + i * VIRTQ_DESC_ENTRYSIZE),
-        addr_high: this.cpu.read32s(table_address + i * VIRTQ_DESC_ENTRYSIZE + 4),
-        len: this.cpu.read32s(table_address + i * VIRTQ_DESC_ENTRYSIZE + 8),
-        flags: this.cpu.read16(table_address + i * VIRTQ_DESC_ENTRYSIZE + 12),
-        next: this.cpu.read16(table_address + i * VIRTQ_DESC_ENTRYSIZE + 14),
-    };
-};
-
-// Avail ring fields
-
-VirtQueue.prototype.avail_get_flags = function()
-{
-    return this.cpu.read16(this.avail_addr);
-};
-
 VirtQueue.prototype.avail_get_idx = function()
 {
     return this.cpu.read16(this.avail_addr + 2);
-};
-
-VirtQueue.prototype.avail_get_entry = function(i)
-{
-    return this.cpu.read16(this.avail_addr + 4 + VIRTQ_AVAIL_ENTRYSIZE * (i & this.mask));
-};
-
-VirtQueue.prototype.avail_get_used_event = function()
-{
-    return this.cpu.read16(this.avail_addr + 4 + VIRTQ_AVAIL_ENTRYSIZE * this.size);
-};
-
-// Used ring fields
-
-VirtQueue.prototype.used_get_flags = function()
-{
-    return this.cpu.read16(this.used_addr);
-};
-
-VirtQueue.prototype.used_set_flags = function(value)
-{
-    this.cpu.write16(this.used_addr, value);
-};
-
-VirtQueue.prototype.used_get_idx = function()
-{
-    return this.cpu.read16(this.used_addr + 2);
-};
-
-VirtQueue.prototype.used_set_idx = function(value)
-{
-    this.cpu.write16(this.used_addr + 2, value);
-};
-
-VirtQueue.prototype.used_set_entry = function(i, desc_idx, length_written)
-{
-    this.cpu.write32(this.used_addr + 4 + VIRTQ_USED_ENTRYSIZE * i, desc_idx);
-    this.cpu.write32(this.used_addr + 8 + VIRTQ_USED_ENTRYSIZE * i, length_written);
-};
-
-VirtQueue.prototype.used_set_avail_event = function(value)
-{
-    this.cpu.write16(this.used_addr + 4 + VIRTQ_USED_ENTRYSIZE * this.size, value);
 };
 
 /**
