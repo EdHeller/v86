@@ -9,9 +9,6 @@ import { BusConnector } from "./bus.js";
  * through JavaScript, and the snapshot format.
  */
 
-// Modem control register
-const UART_MCR_RTS = 0x2;
-const UART_MCR_DTR = 0x1;
 
 // Modem status register
 const UART_MSR_DCD = 0x7; // Data Carrier Detect
@@ -95,20 +92,8 @@ export function UART(cpu, port, bus)
         cpu.uart_port_write(port, out_word >> 8);
     });
 
-    // the modem control register: its lines are bus messages
-    io.register_write(port | 4, this, function(out_byte)
-    {
-        const bits_changed = cpu.uart_port_read(port | 4) ^ out_byte;
-        cpu.uart_port_write(port | 4, out_byte);
-        if(bits_changed & UART_MCR_DTR)
-        {
-            this.bus.send("serial" + com + "-data-terminal-ready-output", !!(out_byte & UART_MCR_DTR));
-        }
-        if(bits_changed & UART_MCR_RTS)
-        {
-            this.bus.send("serial" + com + "-request-to-send-output", !!(out_byte & UART_MCR_RTS));
-        }
-    });
+    // (the modem control register's lines DTR and RTS come from the core as events: CPU.prototype.drain_core_events)
+    io.register_write(port | 4, this, function(out_byte) { cpu.uart_port_write(port | 4, out_byte); });
 }
 
 /** The guest's output since the last call, as serial<n>-output-byte messages */

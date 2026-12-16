@@ -77,7 +77,7 @@ pub struct Ps2 {
     /// TempleOS's debugger polls the status port with interrupts off and reads mouse bytes as keys
     hide_mouse_while_cli: i32, // 28
     /// set when the guest turned the mouse on: JavaScript sends "mouse-enable" and clears it
-    mouse_enable_event: i32, // 29
+    mouse_enable_event: i32, // 29 (unused: the mouse's start is an event, src/rust/cpu/events.rs)
     present: i32,                      // 30
 }
 
@@ -416,7 +416,7 @@ impl Ps2 {
                     // enable streaming
                     self.enable_mouse_stream = 1;
                     self.use_mouse = 1;
-                    self.mouse_enable_event = 1;
+                    super::events::push(super::events::MOUSE_ENABLE, 1, 0);
                     self.mouse_clicks = 0;
                     self.mouse_delta_x = 0.0;
                     self.mouse_delta_y = 0.0;
@@ -436,7 +436,7 @@ impl Ps2 {
                     mouse().push(0);
 
                     self.use_mouse = 1;
-                    self.mouse_enable_event = 1;
+                    super::events::push(super::events::MOUSE_ENABLE, 1, 0);
 
                     self.enable_mouse_stream = 0;
                     self.sample_rate = 100;
@@ -617,7 +617,7 @@ pub unsafe fn serves_read(port: i32) -> bool { (port == 0x60 || port == 0x64) &&
 #[inline]
 pub unsafe fn serves_write(port: i32, value: i32) -> bool {
     match port {
-        0x60 => ps2().present != 0 && !super::parallel::WORKER && ps2().next_is_mouse_command == 0,
+        0x60 => ps2().present != 0 && !super::parallel::WORKER,
         0x64 => ps2().present != 0 && !super::parallel::WORKER && value & 0xFF != 0xFE,
         _ => false,
     }

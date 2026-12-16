@@ -2188,8 +2188,33 @@ CPU.prototype.run_hardware_timers = function(acpi_enabled, now)
 /**
  * After each slice of the main loop: what the devices in the core collected for JavaScript (serial output)
  */
+/** What the devices in the core reported during the slice (src/rust/cpu/events.rs) */
+CPU.prototype.drain_core_events = function()
+{
+    const x = this.wm.exports;
+    const count = x["events_count"]();
+    if(!count) return;
+    const events = new Int32Array(this.wasm_memory.buffer, x["events_ptr"]() >>> 0, 3 * count).slice();
+    x["events_clear"]();
+    for(let i = 0; i < events.length; i += 3)
+    {
+        const kind = events[i], a = events[i + 1], b = events[i + 2];
+        switch(kind)
+        {
+            case 1: this.bus.send("pcspeaker-enable"); break;
+            case 2: this.bus.send("pcspeaker-disable"); break;
+            case 3: this.bus.send("pcspeaker-update", [a, b]); break;
+            case 4: this.bus.send("serial" + a + "-data-terminal-ready-output", !!b); break;
+            case 5: this.bus.send("serial" + a + "-request-to-send-output", !!b); break;
+            case 6: this.bus.send("mouse-enable", true); break;
+            default: dbg_assert(false, "unknown core event " + kind);
+        }
+    }
+};
+
 CPU.prototype.after_slice = function()
 {
+    this.drain_core_events();
     for(const uart of this.uarts)
     {
         uart.drain();

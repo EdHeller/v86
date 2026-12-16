@@ -7,8 +7,9 @@ export const OSCILLATOR_FREQ = 1193.1816666; // 1.193182 MHz
  * @constructor
  *
  * Programmable Interval Timer. The device is in the core (src/rust/cpu/pit.rs), which runs its timer in the main
- * loop and answers its ports without a call to JavaScript. Here: the PC speaker's messages, the ports when they
- * are reached through JavaScript (16-bit accesses, machines with more cores) and the snapshot format.
+ * loop, answers its ports without a call to JavaScript and reports what the PC speaker hears as events. Here: the
+ * ports when they are reached through JavaScript (16-bit accesses, machines with more cores) and the snapshot
+ * format.
  */
 export function PIT(cpu, bus)
 {
@@ -17,40 +18,16 @@ export function PIT(cpu, bus)
 
     this.bus = bus;
 
-    const read = port => cpu.pit_port_read(port);
-
-    cpu.io.register_read(0x61, this, function() { return read(0x61); });
-    cpu.io.register_write(0x61, this, function(data)
+    // (the core answers the ports; these are for accesses through JavaScript: 16-bit ones, machines with more cores.
+    // The speaker's messages come from the core as events, see CPU.prototype.drain_core_events)
+    for(const port of [0x40, 0x41, 0x42, 0x61])
     {
-        if(data & 1)
-        {
-            this.bus.send("pcspeaker-enable");
-        }
-        else
-        {
-            this.bus.send("pcspeaker-disable");
-        }
-    });
-
-    cpu.io.register_read(0x40, this, function() { return read(0x40); });
-    cpu.io.register_read(0x41, this, function() { return read(0x41); });
-    cpu.io.register_read(0x42, this, function() { return read(0x42); });
-
-    cpu.io.register_write(0x40, this, function(data) { cpu.pit_port_write(0x40, data); });
-    cpu.io.register_write(0x41, this, function(data) { cpu.pit_port_write(0x41, data); });
-    cpu.io.register_write(0x42, this, function(data) {
-        cpu.pit_port_write(0x42, data);
-        this.speaker_update();
-    });
-
-    cpu.io.register_write(0x43, this, function(reg_byte) {
-        cpu.pit_port_write(0x43, reg_byte);
-        // (counter 2's mode was set: not a latch command, not a read back)
-        if((reg_byte >> 6 & 3) === 2 && (reg_byte >> 4 & 3) !== 0)
-        {
-            this.speaker_update();
-        }
-    });
+        cpu.io.register_read(port, this, () => cpu.pit_port_read(port));
+    }
+    for(const port of [0x40, 0x41, 0x42, 0x43, 0x61])
+    {
+        cpu.io.register_write(port, this, data => { cpu.pit_port_write(port, data); });
+    }
 }
 
 // The device's memory in the core (struct Pit in src/rust/cpu/pit.rs)
@@ -68,12 +45,6 @@ PIT.prototype.fields = function()
         counter_read_mode: new Uint8Array(buffer, at + 54, 4),
         counter_latch: new Uint8Array(buffer, at + 58, 4),
     };
-};
-
-PIT.prototype.speaker_update = function()
-{
-    const f = this.fields();
-    this.bus.send("pcspeaker-update", [f.counter_mode[2], f.counter_reload[2]]);
 };
 
 PIT.prototype.get_state = function()

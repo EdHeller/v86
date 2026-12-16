@@ -215,24 +215,44 @@ pub unsafe fn pit_port_read(port: i32) -> i32 {
     }
 }
 
+/// The ports, and what the PC speaker hears (port 0x61's gate, counter 2 programmed) as events
+/// (src/rust/cpu/events.rs)
 #[no_mangle]
 pub unsafe fn pit_port_write(port: i32, value: i32) {
+    use super::events;
+    let speaker_update = |p: &Pit| {
+        events::push(events::PCSPEAKER_UPDATE, p.counter_mode[2] as i32, p.counter_reload[2] as i32)
+    };
     match port {
-        0x40 | 0x41 | 0x42 => pit().counter_write((port - 0x40) as usize, value),
-        0x43 => pit().port43_write(value),
+        0x40 | 0x41 => pit().counter_write((port - 0x40) as usize, value),
+        0x42 => {
+            pit().counter_write(2, value);
+            speaker_update(pit());
+        },
+        0x43 => {
+            pit().port43_write(value);
+            // (counter 2's mode was set: not a latch command, not a read back)
+            if value >> 6 & 3 == 2 && value >> 4 & 3 != 0 {
+                speaker_update(pit());
+            }
+        },
+        0x61 => events::push(
+            if value & 1 != 0 { events::PCSPEAKER_ENABLE } else { events::PCSPEAKER_DISABLE },
+            0,
+            0,
+        ),
         _ => {},
     }
 }
 
-/// Whether the core answers this port itself: the machine's instance, not a vCPU worker. What the PC speaker hears (port
-/// 0x61 written, counter 2 programmed) goes through JavaScript, which calls pit_port_write
+/// Whether the core answers this port itself: the machine's instance, not a vCPU worker
 #[inline]
 pub unsafe fn serves_read(port: i32) -> bool {
     (port & !3 == 0x40 && port != 0x43 || port == 0x61) && !super::parallel::WORKER
 }
 #[inline]
-pub unsafe fn serves_write(port: i32, value: i32) -> bool {
-    (port == 0x40 || port == 0x41 || port == 0x43 && value >> 6 & 3 != 2) && !super::parallel::WORKER
+pub unsafe fn serves_write(port: i32, _value: i32) -> bool {
+    (port & !3 == 0x40 || port == 0x61) && !super::parallel::WORKER
 }
 
 #[no_mangle]

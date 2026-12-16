@@ -23,6 +23,8 @@ const UART_IIR_CTI: u32 = 0x0c; /* Character timeout */
 
 // Modem control register
 const UART_MCR_LOOPBACK: u32 = 0x10;
+const UART_MCR_DTR: u32 = 0x1;
+const UART_MCR_RTS: u32 = 0x2;
 
 const UART_LSR_DATA_READY: u32 = 0x1; // data available
 const UART_LSR_TX_EMPTY: u32 = 0x20; // TX (THR) buffer is empty
@@ -238,7 +240,18 @@ impl Uart {
             },
             2 => self.fifo_control = value,
             3 => self.line_control = value,
-            4 => self.modem_control = value,
+            4 => {
+                // the lines DTR and RTS, as events (src/rust/cpu/events.rs)
+                use super::events;
+                let changed = self.modem_control ^ value;
+                self.modem_control = value;
+                if changed & UART_MCR_DTR != 0 {
+                    events::push(events::SERIAL_DTR, com as i32, (value & UART_MCR_DTR != 0) as i32);
+                }
+                if changed & UART_MCR_RTS != 0 {
+                    events::push(events::SERIAL_RTS, com as i32, (value & UART_MCR_RTS != 0) as i32);
+                }
+            },
             5 => {}, // Factory test write
             6 => {},
             _ => self.scratch_register = value,
@@ -303,7 +316,6 @@ pub unsafe fn serves_write(port: i32) -> bool {
             let u = uart(com);
             u.present != 0
                 && !super::parallel::WORKER
-                && port & 7 != 4
                 && !(port & 7 == 0 && u.output_length as usize >= OUTPUT_SIZE)
         },
         None => false,

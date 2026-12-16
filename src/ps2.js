@@ -10,12 +10,13 @@ const F_ENABLE_MOUSE_STREAM = 0, F_USE_MOUSE = 1, F_HAVE_MOUSE = 2, F_MOUSE_CLIC
     F_NEXT_HANDLE_SCAN_CODE_SET = 9, F_NEXT_READ_RATE = 10, F_NEXT_READ_RESOLUTION = 11, F_LAST_PORT60_BYTE = 12,
     F_SAMPLE_RATE = 13, F_RESOLUTION = 14, F_SCALING2 = 15, F_COMMAND_REGISTER = 16, F_READ_OUTPUT_REGISTER = 17,
     F_READ_COMMAND_REGISTER = 18, F_CONTROLLER_OUTPUT_PORT = 19, F_READ_CONTROLLER_OUTPUT_PORT = 20, F_MOUSE_ID = 21,
-    F_MOUSE_DETECT_STATE = 22, F_MOUSE_RESET_WORKAROUND = 23, F_MOUSE_ENABLE_EVENT = 29;
+    F_MOUSE_DETECT_STATE = 22, F_MOUSE_RESET_WORKAROUND = 23;
 
 /**
  * The PS/2 controller, keyboard and mouse. The device is in the core (src/rust/cpu/ps2.rs), which answers ports
- * 0x60 and 0x64. Here: the bus messages, the reboot the controller can ask for, the timer for the rest of a
- * large mouse movement, the ports when they are reached through JavaScript, and the snapshot format.
+ * 0x60 and 0x64 and reports the mouse's start as an event. Here: the input bus messages, the reboot the
+ * controller can ask for, the timer for the rest of a large mouse movement, the ports when they are reached
+ * through JavaScript, and the snapshot format.
  * @constructor
  * @param {CPU} cpu
  * @param {BusConnector} bus
@@ -59,17 +60,8 @@ export function PS2(cpu, bus, hide_mouse_while_cli)
     cpu.io.register_read(0x60, this, function() { return cpu.ps2_port_read(0x60); });
     cpu.io.register_read(0x64, this, function() { return cpu.ps2_port_read(0x64); });
 
-    // (the core sends a write here when it is a command to the mouse: two of them turn the mouse on)
-    cpu.io.register_write(0x60, this, function(write_byte)
-    {
-        cpu.ps2_port_write(0x60, write_byte);
-        const fields = this.fields();
-        if(fields[F_MOUSE_ENABLE_EVENT])
-        {
-            fields[F_MOUSE_ENABLE_EVENT] = 0;
-            this.bus.send("mouse-enable", true);
-        }
-    });
+    // (the mouse's start, "mouse-enable", comes from the core as an event: CPU.prototype.drain_core_events)
+    cpu.io.register_write(0x60, this, function(write_byte) { cpu.ps2_port_write(0x60, write_byte); });
     cpu.io.register_write(0x64, this, function(write_byte)
     {
         if(write_byte === 0xFE)
