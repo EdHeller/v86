@@ -821,3 +821,69 @@ pub unsafe fn fdc_write_done() {
     RUNNING = false;
     fdc_transfer_done(false);
 }
+
+/// Floppy disk formats: (CMOS drive type, sectors, tracks, heads). The total sector count usually identifies a format;
+/// where formats of different drive types collide, earlier ones take precedence (as qemu's fdc.c; the last two: types
+/// of earlier v86 releases)
+const DISK_FORMATS: [(i32, i32, i32, i32); 36] = [
+    // 1.44 MB 3"1/2
+    (4, 18, 80, 2), (4, 20, 80, 2), (4, 21, 80, 2), (4, 21, 82, 2), (4, 21, 83, 2), (4, 22, 80, 2), (4, 23, 80, 2),
+    (4, 24, 80, 2),
+    // 2.88 MB 3"1/2
+    (5, 36, 80, 2), (5, 39, 80, 2), (5, 40, 80, 2), (5, 44, 80, 2), (5, 48, 80, 2),
+    // 720 kB 3"1/2
+    (4, 8, 80, 2), (4, 9, 80, 2), (4, 10, 80, 2), (4, 10, 82, 2), (4, 10, 83, 2), (4, 13, 80, 2), (4, 14, 80, 2),
+    // 1.2 MB 5"1/4
+    (2, 15, 80, 2), (2, 18, 80, 2), (2, 18, 82, 2), (2, 18, 83, 2), (2, 20, 80, 2),
+    // 720 kB 5"1/4
+    (2, 9, 80, 2), (2, 11, 80, 2),
+    // 360 kB 5"1/4
+    (2, 9, 40, 2), (2, 9, 40, 1), (2, 10, 41, 2), (2, 10, 42, 2),
+    // 320 kB 5"1/4
+    (2, 8, 40, 2), (2, 8, 40, 1),
+    // 360 kB must match 5"1/4 better than 3"1/2
+    (4, 9, 80, 1),
+    // earlier v86 releases' types
+    (1, 10, 40, 1), (1, 10, 40, 2),
+];
+
+/// the physical size of a drive type's disks (5"1/4: 525, 3"1/2: 350)
+fn medium(drive_type: i32) -> i32 {
+    match drive_type {
+        1 | 2 => 525,
+        3..=5 => 350,
+        _ => 0,
+    }
+}
+
+/// The disk format for an image of `bytes` in a drive of `drive_type` (0: any, the first that fits): the same size and
+/// drive type, else the same size and medium, else the same size, else the smallest larger format (the image is
+/// padded to it). Packed: drive type << 24 | sectors << 16 | tracks << 8 | heads; -1: larger than any
+#[no_mangle]
+pub fn fdc_find_format(bytes: f64, drive_type: i32) -> i32 {
+    let autodetect = drive_type == 0;
+    let (mut medium_match, mut size_match, mut nearest) = (None, None, None::<(usize, f64)>);
+    for (i, &(ty, sectors, tracks, heads)) in DISK_FORMATS.iter().enumerate() {
+        let size = (sectors * tracks * heads * 512) as f64;
+        if bytes == size {
+            if autodetect || ty == drive_type {
+                return pack(i);
+            }
+            else if medium(ty) == medium(drive_type) {
+                medium_match = medium_match.or(Some(i));
+            }
+            else {
+                size_match = size_match.or(Some(i));
+            }
+        }
+        else if bytes < size && nearest.map_or(true, |(_, s)| size < s) {
+            nearest = Some((i, size));
+        }
+    }
+    medium_match.or(size_match).or(nearest.map(|(i, _)| i)).map_or(-1, pack)
+}
+
+fn pack(i: usize) -> i32 {
+    let (ty, sectors, tracks, heads) = DISK_FORMATS[i];
+    ty << 24 | sectors << 16 | tracks << 8 | heads
+}

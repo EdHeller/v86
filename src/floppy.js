@@ -33,21 +33,8 @@ const FDC_DMA_CHANNEL = 2;
  * @see {@link https://wiki.osdev.org/CMOS#Register_0x10}
  */
 const CMOS_FDD_TYPE_NO_DRIVE = 0x0; // no floppy drive
-const CMOS_FDD_TYPE_360      = 0x1; // 360 KB 5"1/4 drive
-const CMOS_FDD_TYPE_1200     = 0x2; // 1.2 MB 5"1/4 drive
-const CMOS_FDD_TYPE_720      = 0x3; // 720 KB 3"1/2 drive
+// (1: 360 KB 5"1/4, 2: 1.2 MB 5"1/4, 3: 720 KB 3"1/2, 5: 2.88 MB 3"1/2; the formats: src/rust/cpu/floppy.rs)
 const CMOS_FDD_TYPE_1440     = 0x4; // 1.44 MB 3"1/2 drive
-const CMOS_FDD_TYPE_2880     = 0x5; // 2.88 MB 3"1/2 drive
-
-// Physical floppy disk size identifier of each drive type
-const CMOS_FDD_TYPE_MEDIUM = {
-    [CMOS_FDD_TYPE_NO_DRIVE]: 0,    // no disk
-    [CMOS_FDD_TYPE_360]:      525,  // 5"1/4 disk
-    [CMOS_FDD_TYPE_1200]:     525,  // 5"1/4 disk
-    [CMOS_FDD_TYPE_720]:      350,  // 3"1/2 disk
-    [CMOS_FDD_TYPE_1440]:     350,  // 3"1/2 disk
-    [CMOS_FDD_TYPE_2880]:     350,  // 3"1/2 disk
-};
 
 // Floppy Controller PIO Register offsets (base: 0x3F0/0x370, offset 0x6 is reserved for ATA IDE)
 const REG_SRA       = 0x0;  // R,  Status Register A (SRA)
@@ -353,68 +340,6 @@ FloppyController.prototype.set_state = function(state)
 };
 
 /**
- * Floppy disk formats
- *
- * In many cases, the total sector count (sectors*tracks*heads) of a format
- * is enough to uniquely identify it. However, there are some total sector
- * collisions between formats of different physical size (drive_type), these
- * are highlighed below in the "collides" column.
- *
- * Matches that are higher up in the table take precedence over later matches.
- *
- * @see {@link https://github.com/qemu/qemu/blob/e240f6cc25917f3138d9e95e0343ae23b63a3f8c/hw/block/fdc.c#L99}
- * @see {@link https://en.wikipedia.org/wiki/List_of_floppy_disk_formats}
- */
-const DISK_FORMATS = [
-    //                                                                 ttl_sect     size     collides
-    // 1.44 MB 3"1/2 floppy disks                                             |     |        |
-    { drive_type: CMOS_FDD_TYPE_1440, sectors: 18, tracks: 80, heads: 2 }, // 2880  1.44 MB  3.5"
-    { drive_type: CMOS_FDD_TYPE_1440, sectors: 20, tracks: 80, heads: 2 }, // 3200  1.6 MB   3.5"
-    { drive_type: CMOS_FDD_TYPE_1440, sectors: 21, tracks: 80, heads: 2 }, // 3360  1.68 MB
-    { drive_type: CMOS_FDD_TYPE_1440, sectors: 21, tracks: 82, heads: 2 }, // 3444  1.72 MB
-    { drive_type: CMOS_FDD_TYPE_1440, sectors: 21, tracks: 83, heads: 2 }, // 3486  1.74 MB
-    { drive_type: CMOS_FDD_TYPE_1440, sectors: 22, tracks: 80, heads: 2 }, // 3520  1.76 MB
-    { drive_type: CMOS_FDD_TYPE_1440, sectors: 23, tracks: 80, heads: 2 }, // 3680  1.84 MB
-    { drive_type: CMOS_FDD_TYPE_1440, sectors: 24, tracks: 80, heads: 2 }, // 3840  1.92 MB
-    // 2.88 MB 3"1/2 floppy disks
-    { drive_type: CMOS_FDD_TYPE_2880, sectors: 36, tracks: 80, heads: 2 }, // 5760  2.88 MB
-    { drive_type: CMOS_FDD_TYPE_2880, sectors: 39, tracks: 80, heads: 2 }, // 6240  3.12 MB
-    { drive_type: CMOS_FDD_TYPE_2880, sectors: 40, tracks: 80, heads: 2 }, // 6400  3.2 MB
-    { drive_type: CMOS_FDD_TYPE_2880, sectors: 44, tracks: 80, heads: 2 }, // 7040  3.52 MB
-    { drive_type: CMOS_FDD_TYPE_2880, sectors: 48, tracks: 80, heads: 2 }, // 7680  3.84 MB
-    // 720 kB 3"1/2 floppy disks
-    { drive_type: CMOS_FDD_TYPE_1440, sectors:  8, tracks: 80, heads: 2 }, // 1280  640 kB
-    { drive_type: CMOS_FDD_TYPE_1440, sectors:  9, tracks: 80, heads: 2 }, // 1440  720 kB   3.5"
-    { drive_type: CMOS_FDD_TYPE_1440, sectors: 10, tracks: 80, heads: 2 }, // 1600  800 kB
-    { drive_type: CMOS_FDD_TYPE_1440, sectors: 10, tracks: 82, heads: 2 }, // 1640  820 kB
-    { drive_type: CMOS_FDD_TYPE_1440, sectors: 10, tracks: 83, heads: 2 }, // 1660  830 kB
-    { drive_type: CMOS_FDD_TYPE_1440, sectors: 13, tracks: 80, heads: 2 }, // 2080  1.04 MB
-    { drive_type: CMOS_FDD_TYPE_1440, sectors: 14, tracks: 80, heads: 2 }, // 2240  1.12 MB
-    // 1.2 MB 5"1/4 floppy disks
-    { drive_type: CMOS_FDD_TYPE_1200, sectors: 15, tracks: 80, heads: 2 }, // 2400  1.2 MB
-    { drive_type: CMOS_FDD_TYPE_1200, sectors: 18, tracks: 80, heads: 2 }, // 2880  1.44 MB  5.25"
-    { drive_type: CMOS_FDD_TYPE_1200, sectors: 18, tracks: 82, heads: 2 }, // 2952  1.48 MB
-    { drive_type: CMOS_FDD_TYPE_1200, sectors: 18, tracks: 83, heads: 2 }, // 2988  1.49 MB
-    { drive_type: CMOS_FDD_TYPE_1200, sectors: 20, tracks: 80, heads: 2 }, // 3200  1.6 MB   5.25"
-    // 720 kB 5"1/4 floppy disks
-    { drive_type: CMOS_FDD_TYPE_1200, sectors:  9, tracks: 80, heads: 2 }, // 1440  720 kB   5.25"
-    { drive_type: CMOS_FDD_TYPE_1200, sectors: 11, tracks: 80, heads: 2 }, // 1760  880 kB
-    // 360 kB 5"1/4 floppy disks
-    { drive_type: CMOS_FDD_TYPE_1200, sectors:  9, tracks: 40, heads: 2 }, // 720   360 kB   5.25"
-    { drive_type: CMOS_FDD_TYPE_1200, sectors:  9, tracks: 40, heads: 1 }, // 360   180 kB
-    { drive_type: CMOS_FDD_TYPE_1200, sectors: 10, tracks: 41, heads: 2 }, // 820   410 kB
-    { drive_type: CMOS_FDD_TYPE_1200, sectors: 10, tracks: 42, heads: 2 }, // 840   420 kB
-    // 320 kB 5"1/4 floppy disks
-    { drive_type: CMOS_FDD_TYPE_1200, sectors:  8, tracks: 40, heads: 2 }, // 640   320 kB
-    { drive_type: CMOS_FDD_TYPE_1200, sectors:  8, tracks: 40, heads: 1 }, // 320   160 kB
-    // 360 kB must match 5"1/4 better than 3"1/2...
-    { drive_type: CMOS_FDD_TYPE_1440, sectors:  9, tracks: 80, heads: 1 }, // 720   360 kB   3.5"
-    // types defined in earlier v86 releases (not defined in qemu)
-    { drive_type: CMOS_FDD_TYPE_360,  sectors: 10, tracks: 40, heads: 1 }, // 400   200 kB
-    { drive_type: CMOS_FDD_TYPE_360,  sectors: 10, tracks: 40, heads: 2 }, // 800   400 kB
-];
-
-/**
  * @constructor
  *
  * @param {string} name
@@ -425,6 +350,7 @@ const DISK_FORMATS = [
 function FloppyDrive(cpu, address, name, fdd_config, buffer, fallback_drive_type)
 {
     // (the geometry and head position are in the core: struct Drive in src/rust/cpu/floppy.rs)
+    this.cpu = cpu;
     core_fields(this, cpu, address, DRIVE_FIELDS, { "read_only": true, "media_changed": true });
     let image = null;
     Object.defineProperty(this, "buffer", {
@@ -497,12 +423,23 @@ FloppyDrive.prototype.insert_disk = function(buffer, read_only)
         buffer = new SyncBuffer(buffer.buffer);
     }
 
-    const [new_buffer, disk_format] = this.find_disk_format(buffer, this.drive_type);
-    if(!new_buffer)
+    // the disk format is the core's choice (fdc_find_format: the formats of qemu's fdc.c and earlier v86 releases)
+    const format = this.cpu.wm.exports["fdc_find_format"](buffer.byteLength, this.drive_type);
+    if(format === -1)
     {
         dbg_log("WARNING: disk rejected, no suitable disk format found for image of size " +
             buffer.byteLength + " bytes", LOG_FLOPPY);
         return false;
+    }
+    const disk_format = { drive_type: format >>> 24, sectors: format >> 16 & 0xFF, tracks: format >> 8 & 0xFF, heads: format & 0xFF };
+    const disk_size = disk_format.sectors * disk_format.tracks * disk_format.heads * SECTOR_SIZE;
+    let new_buffer = buffer;
+    if(buffer.byteLength < disk_size)
+    {
+        // (a smaller image: padded with zeroes to the format's size)
+        const padded = new Uint8Array(disk_size);
+        padded.set(new Uint8Array(buffer.buffer));
+        new_buffer = new SyncBuffer(padded.buffer);
     }
 
     this.max_track = disk_format.tracks;
@@ -547,151 +484,6 @@ FloppyDrive.prototype.eject_disk = function()
 FloppyDrive.prototype.get_buffer = function()
 {
     return this.buffer ? new Uint8Array(this.buffer.buffer) : null;
-};
-
-/**
- * Map structured C/H/S address to linear block address (LBA).
- * @param {number} track
- * @param {number} head
- * @param {number} sect
- * @return {number} lba the linear block address
- */
-FloppyDrive.prototype.chs2lba = function(track, head, sect)
-{
-    return (track * this.max_head + head) * this.max_sect + sect - 1;
-};
-
-/**
- * Find best-matching disk format for the given image buffer.
- *
- * If the given drive_type is CMOS_FDD_TYPE_NO_DRIVE then drive types are
- * ignored and the first matching disk format is selected (auto-detect).
- *
- * If the size of the given buffer does not match any known floppy disk
- * format then the smallest format larger than the image buffer is
- * selected, and buffer is copied into a new, format-sized buffer with
- * trailing zeroes.
- *
- * Returns [null, null] if the given buffer is larger than any known
- * floppy disk format.
- *
- * @param {SyncBuffer} buffer
- * @param {number} drive_type
- * @return [{SyncBuffer|null}, {Object|null}] [buffer, disk_format]
- */
-FloppyDrive.prototype.find_disk_format = function(buffer, drive_type)
-{
-    const autodetect = drive_type === CMOS_FDD_TYPE_NO_DRIVE;
-    const buffer_size = buffer.byteLength;
-
-    let preferred_match=-1, medium_match=-1, size_match=-1, nearest_match=-1, nearest_size=-1;
-    for(let i = 0; i < DISK_FORMATS.length; i++)
-    {
-        const disk_format = DISK_FORMATS[i];
-        const disk_size = disk_format.sectors * disk_format.tracks * disk_format.heads * SECTOR_SIZE;
-        if(buffer_size === disk_size)
-        {
-            if(autodetect || disk_format.drive_type === drive_type)
-            {
-                // (1) same size and CMOS drive type
-                preferred_match = i;
-                break;
-            }
-            else if(!autodetect && CMOS_FDD_TYPE_MEDIUM[disk_format.drive_type] === CMOS_FDD_TYPE_MEDIUM[drive_type])
-            {
-                // (2) same size and physical medium size (5"1/4 or 3"1/2)
-                medium_match = (medium_match === -1) ? i : medium_match;
-            }
-            else
-            {
-                // (3) same size
-                size_match = (size_match === -1) ? i : size_match;
-            }
-        }
-        else if(buffer_size < disk_size)
-        {
-            if(nearest_size === -1 || disk_size < nearest_size)
-            {
-                // (4) nearest matching size
-                nearest_match = i;
-                nearest_size = disk_size;
-            }
-        }
-    }
-
-    if(preferred_match !== -1)
-    {
-        return [buffer, DISK_FORMATS[preferred_match]];
-    }
-    else if(medium_match !== -1)
-    {
-        return [buffer, DISK_FORMATS[medium_match]];
-    }
-    else if(size_match !== -1)
-    {
-        return [buffer, DISK_FORMATS[size_match]];
-    }
-    else if(nearest_match !== -1)
-    {
-        const tmp_buffer = new Uint8Array(nearest_size);
-        tmp_buffer.set(new Uint8Array(buffer.buffer));
-        return [new SyncBuffer(tmp_buffer.buffer), DISK_FORMATS[nearest_match]];
-    }
-    else
-    {
-        return [null, null];
-    }
-};
-
-/**
- * Seek to a new position, returns:
- *   0 if already on right track
- *   1 if track changed
- *   2 if track is invalid
- *   3 if sector is invalid
- *
- * @param {number} head
- * @param {number} track
- * @param {number} sect
- * @return {number}
- */
-FloppyDrive.prototype.seek = function(head, track, sect)
-{
-    if((track > this.max_track) || (head !== 0 && this.max_head === 1))
-    {
-        dbg_log("WARNING: attempt to seek to invalid track: head: " + head + ", track: " + track + ", sect: " + sect, LOG_FLOPPY);
-        return 2;
-    }
-    if(sect > this.max_sect)
-    {
-        dbg_log("WARNING: attempt to seek beyond last sector: " + sect + " (max: " + this.max_sect + ")", LOG_FLOPPY);
-        return 3;
-    }
-
-    let result = 0;
-    const curr_lba = this.chs2lba(this.curr_track, this.curr_head, this.curr_sect);
-    const new_lba = this.chs2lba(track, head, sect);
-    if(curr_lba !== new_lba)
-    {
-        if(this.curr_track !== track)
-        {
-            if(this.buffer)
-            {
-                this.media_changed = false;
-            }
-            result = 1;
-        }
-        this.curr_head = head;
-        this.curr_track = track;
-        this.curr_sect = sect;
-    }
-
-    if(!this.buffer)
-    {
-        result = 2;
-    }
-
-    return result;
 };
 
 FloppyDrive.prototype.get_state = function()

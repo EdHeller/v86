@@ -1,7 +1,6 @@
 import { LOG_DISK } from "./const.js";
 import { h } from "./lib.js";
 import { dbg_assert, dbg_log } from "./log.js";
-import { CMOS_BIOS_DISKTRANSFLAG, CMOS_DISK_DATA, CMOS_DISK_DRIVE1_CYL, CMOS_DISK_DRIVE1_TYPE, CMOS_DISK_DRIVE2_CYL, CMOS_DISK_DRIVE2_TYPE } from "./rtc.js";
 
 // For Types Only
 import { CPU } from "./cpu.js";
@@ -637,88 +636,6 @@ IDEInterface.prototype.set_buffer = function(buffer)
     this.disk_bytes = buffer ? buffer.byteLength : 0;
 };
 
-const TRANSLATION_NONE = 0;
-const TRANSLATION_LBA = 1;
-const TRANSLATION_LARGE = 2;
-
-IDEInterface.prototype.get_disk_geometry = function()
-{
-    const mbr = this.buffer.byteLength >= 512 ? this.buffer.get_from_cache(0, 512) : undefined;
-
-    let geometry_mbr;
-
-    if(!mbr)
-    {
-        dbg_log(this.name + ": geometry: MBR not in the cache", LOG_DISK);
-    }
-    else if(mbr[510] === 0x55 && mbr[511] === 0xAA)
-    {
-        for(let i = 0; i < 4; i++)
-        {
-            const offset = 0x1BE + i * 16;
-            const end_head = mbr[offset + 5];
-            const sectors = mbr[offset + 6] & 63;
-            const sector_count = (mbr[offset + 12] | mbr[offset + 13] << 8 | mbr[offset + 14] << 16 | mbr[offset + 15] << 24) >>> 0;
-
-            if(sector_count && end_head && sectors)
-            {
-                const heads = end_head + 1;
-                const cylinders = this.sector_count / (heads * sectors) | 0;
-
-                if(cylinders >= 1 && cylinders <= 16383)
-                {
-                    geometry_mbr = { cylinders, heads, sectors };
-                    break;
-                }
-            }
-        }
-    }
-
-    let cylinders;
-    let heads;
-    let sectors;
-    let translation;
-
-    if(geometry_mbr && geometry_mbr.heads <= 16)
-    {
-        ({ cylinders, heads, sectors } = geometry_mbr);
-        translation = TRANSLATION_NONE;
-    }
-    else
-    {
-        heads = 16;
-        sectors = 63;
-        cylinders = this.sector_count / (heads * sectors) | 0;
-
-        if(cylinders > 16383)
-        {
-            cylinders = 16383;
-        }
-        else if(cylinders < 2)
-        {
-            cylinders = 2;
-        }
-
-        if(!geometry_mbr && cylinders <= 1024)
-        {
-            translation = TRANSLATION_NONE;
-        }
-        else if(geometry_mbr && cylinders * 16 <= 131072)
-        {
-            translation = TRANSLATION_LARGE;
-        }
-        else
-        {
-            translation = TRANSLATION_LBA;
-        }
-    }
-
-    dbg_log(this.name + ": geometry " + cylinders + "/" + heads + "/" + sectors + " translation " +
-        ["none", "lba", "large"][translation], LOG_DISK);
-
-    return { cylinders, heads, sectors, translation };
-};
-
 IDEInterface.prototype.set_disk_buffer = function(buffer)
 {
     if(!buffer)
@@ -732,49 +649,12 @@ IDEInterface.prototype.set_disk_buffer = function(buffer)
         this.status_reg = ATA_SR_DRDY|ATA_SR_DSC|ATA_SR_DRQ|ATA_SR_COND;
         this.error_reg = ATAPI_SK_UNIT_ATTENTION << 4;
     }
-    this.sector_count = Math.ceil(this.buffer.byteLength / this.sector_size);
-
-    if(this.is_atapi)
-    {
-        this.head_count = 1;
-        this.sectors_per_track = 2048;
-        this.cylinder_count = Math.floor(this.sector_count / this.head_count / this.sectors_per_track);
-    }
-    else
-    {
-        const { cylinders, heads, sectors, translation } = this.get_disk_geometry();
-
-        this.cylinder_count = cylinders;
-        this.head_count = heads;
-        this.sectors_per_track = sectors;
-
-        const rtc = this.cpu.devices.rtc;
-
-        // the BIOS's translation of the drive (SeaBIOS reads it from 0x39: two bits per drive)
-        const shift = (this.channel_nr * 2 + this.interface_nr) * 2;
-        rtc.cmos_write(CMOS_BIOS_DISKTRANSFLAG,
-                       rtc.cmos_read(CMOS_BIOS_DISKTRANSFLAG) & ~(3 << shift) |
-                       translation << shift);
-
-        if(this.channel_nr === 0)
-        {
-            const is_drive1 = this.interface_nr === 0;
-
-            rtc.cmos_write(CMOS_DISK_DATA, rtc.cmos_read(CMOS_DISK_DATA) | (is_drive1 ? 0xF0 : 0x0F));
-            rtc.cmos_write(is_drive1 ? CMOS_DISK_DRIVE1_TYPE : CMOS_DISK_DRIVE2_TYPE, 47);
-
-            const drive_reg = is_drive1 ? CMOS_DISK_DRIVE1_CYL : CMOS_DISK_DRIVE2_CYL;
-            rtc.cmos_write(drive_reg + 0, this.cylinder_count & 0xFF);
-            rtc.cmos_write(drive_reg + 1, this.cylinder_count >> 8 & 0xFF);
-            rtc.cmos_write(drive_reg + 2, this.head_count & 0xFF);
-            rtc.cmos_write(drive_reg + 3, 0xFF);
-            rtc.cmos_write(drive_reg + 4, 0xFF);
-            rtc.cmos_write(drive_reg + 5, 0xC0 | (this.head_count > 8 ? 1 : 0) << 3);
-            rtc.cmos_write(drive_reg + 6, this.cylinder_count & 0xFF);
-            rtc.cmos_write(drive_reg + 7, this.cylinder_count >> 8 & 0xFF);
-            rtc.cmos_write(drive_reg + 8, this.sectors_per_track & 0xFF);
-        }
-    }
+    // the geometry and the CMOS entries are the core's (ide_set_geometry), from the MBR when it is cached
+    const exports = this.cpu.wm.exports;
+    const mbr = !this.is_atapi && this.buffer.byteLength >= 512 ? this.buffer.get_from_cache(0, 512) : undefined;
+    if(!this.is_atapi && !mbr) dbg_log(this.name + ": geometry: MBR not in the cache", LOG_DISK);
+    if(mbr) new Uint8Array(this.cpu.wasm_memory.buffer, exports["ide_mbr_addr"]() >>> 0, 512).set(mbr);
+    exports["ide_set_geometry"](this.channel_nr, this.interface_nr, !!mbr);
 
     if(this.channel.cpu)
     {

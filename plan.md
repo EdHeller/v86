@@ -779,3 +779,9 @@ Progress (branch `Vibe-Claude-rust-only`):
   the queues' views and the snapshot format. Checked: tests/devices virtio_9p, virtio_balloon, virtio_console,
   fetch_network; tests/virtio_gpu.mjs; tests/q35.mjs (virtio-rng); buildroot virtio-net DHCP and pings across a
   snapshot as on Vibe-Claude-rust; suites passed.
+- 2026-12-16 Disk geometry is the core's: floppy formats (floppy.rs fdc_find_format: the table of qemu's fdc.c and
+  v86's own, same size and type, medium, size, else the nearest larger, padded by floppy.js) and IDE geometry
+  (ide.rs ide_set_geometry: the sector count, CHS from the MBR or 16/63, the BIOS translation and the CMOS bytes;
+  ide.js copies the cached MBR in). floppy.js's unused seek and chs2lba removed (the core's are used). Checked:
+  234 floppy cases (6 drive types x 39 sizes) and 8 hard disk images (no MBR, MBR geometries giving each translation,
+  msdos622.img): formats, geometry and CMOS identical to Vibe-Claude-rust; suites passed.

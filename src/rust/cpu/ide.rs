@@ -1730,3 +1730,84 @@ pub unsafe fn ide_drive_init(n: i32, d: i32, is_atapi: bool) {
     drive.io = Vec::new();
     drive.pending = None;
 }
+
+/// The first sector of a hard disk's image, when ide.js has it cached (ide_set_geometry)
+static mut MBR: [u8; 512] = [0; 512];
+
+#[no_mangle]
+pub fn ide_mbr_addr() -> u32 { &raw mut MBR as u32 }
+
+/// A drive's geometry for its image (of disk_bytes): the sector count; for a hard disk the cylinders, heads and
+/// sectors of the MBR's first partition that gives them (`mbr`: its sector at ide_mbr_addr), else 16 heads of 63
+/// sectors, the BIOS's translation and the CMOS entries (src/ide.js's get_disk_geometry and set_disk_buffer)
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub unsafe fn ide_set_geometry(n: i32, d: i32, mbr: bool) {
+    use super::rtc::{cmos_read, cmos_write};
+    const TRANSLATION_NONE: u32 = 0;
+    const TRANSLATION_LBA: u32 = 1;
+    const TRANSLATION_LARGE: u32 = 2;
+    let (n, d) = (n as usize & 1, d as usize & 1);
+    let f = &mut dv(n, d).f;
+    f.sector_count = (f.disk_bytes / f.sector_size as f64).ceil();
+    if f.is_atapi != 0 {
+        f.head_count = 1;
+        f.sectors_per_track = 2048;
+        f.cylinder_count = (f.sector_count / 2048.0).floor() as i64 as i32;
+        return;
+    }
+    let sector_count = f.sector_count;
+    let mut geometry_mbr = None;
+    if mbr && MBR[510] == 0x55 && MBR[511] == 0xAA {
+        for i in 0..4 {
+            let p = &MBR[0x1BE + i * 16..0x1BE + i * 16 + 16];
+            let end_head = p[5] as i32;
+            let sectors = (p[6] & 63) as i32;
+            let count = u32::from_le_bytes([p[12], p[13], p[14], p[15]]);
+            if count != 0 && end_head != 0 && sectors != 0 {
+                let heads = end_head + 1;
+                let cylinders = (sector_count / (heads * sectors) as f64) as i64 as i32;
+                if (1..=16383).contains(&cylinders) {
+                    geometry_mbr = Some((cylinders, heads, sectors));
+                    break;
+                }
+            }
+        }
+    }
+    let (cylinders, heads, sectors, translation) = match geometry_mbr {
+        Some((c, h, s)) if h <= 16 => (c, h, s, TRANSLATION_NONE),
+        _ => {
+            let c = ((sector_count / (16 * 63) as f64) as i64 as i32).clamp(2, 16383);
+            let t = if geometry_mbr.is_none() && c <= 1024 {
+                TRANSLATION_NONE
+            }
+            else if geometry_mbr.is_some() && c * 16 <= 131072 {
+                TRANSLATION_LARGE
+            }
+            else {
+                TRANSLATION_LBA
+            };
+            (c, 16, 63, t)
+        },
+    };
+    f.cylinder_count = cylinders;
+    f.head_count = heads;
+    f.sectors_per_track = sectors;
+
+    // the BIOS's translation of the drive (SeaBIOS reads it from 0x39: two bits per drive)
+    let shift = ((n * 2 + d) * 2) as u32;
+    cmos_write(0x39, cmos_read(0x39) & !(3 << shift) | translation << shift);
+    if n == 0 {
+        let is_drive1 = d == 0;
+        cmos_write(0x12, cmos_read(0x12) | if is_drive1 { 0xF0 } else { 0x0F });
+        cmos_write(if is_drive1 { 0x19 } else { 0x1A }, 47);
+        let reg = if is_drive1 { 0x1B } else { 0x24 };
+        let (c, h, s) = (cylinders as u32, heads as u32, sectors as u32);
+        for (i, v) in [c & 0xFF, c >> 8 & 0xFF, h & 0xFF, 0xFF, 0xFF, 0xC0 | (h > 8) as u32 * 8, c & 0xFF, c >> 8 & 0xFF, s & 0xFF]
+            .into_iter()
+            .enumerate()
+        {
+            cmos_write(reg + i as u32, v);
+        }
+    }
+}
