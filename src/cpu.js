@@ -2209,6 +2209,15 @@ CPU.prototype.drain_core_events = function()
             case 6: this.bus.send("mouse-enable", true); break;
             case 7: this.bus.send("parallel" + a + "-data-output", b); break;
             case 8: this.bus.send("parallel" + a + "-control-output", b); break;
+            case 9: this.bus.send("vmware-absolute-mouse", !!a); break;
+            case 10:
+            {
+                const len = x["vmware_clipboard_guest_len"]() >>> 0;
+                const text = new Uint8Array(this.wasm_memory.buffer, x["vmware_clipboard_guest_ptr"]() >>> 0, len).slice();
+                x["vmware_clipboard_guest_pop"]();
+                this.bus.send("vmware-clipboard-guest", text);
+                break;
+            }
             default: dbg_assert(false, "unknown core event " + kind);
         }
     }

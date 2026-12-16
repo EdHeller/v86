@@ -18,6 +18,10 @@ pub const MOUSE_ENABLE: u32 = 6;
 pub const PARALLEL_DATA: u32 = 7;
 /// ... its control register: the port and the value
 pub const PARALLEL_CONTROL: u32 = 8;
+/// The VMware backdoor's pointer went absolute (1) or relative (0)
+pub const VMWARE_ABSOLUTE: u32 = 9;
+/// The guest sent a clipboard text through the VMware backdoor: take it with vmware_clipboard_guest_ptr/_len/_pop
+pub const VMWARE_CLIPBOARD_GUEST: u32 = 10;
 
 #[repr(C)]
 #[derive(Copy, Clone)]

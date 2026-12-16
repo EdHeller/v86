@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// The VMware backdoor's pointer (src/rust/cpu/vmware.rs) driven by tests/devices/vmware.asm; this moves the mouse.
+// The VMware backdoor (src/rust/cpu/vmware.rs) driven by tests/devices/vmware.asm: this moves the mouse and hands over
+// the host's clipboard text, and checks the guest's.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -18,7 +19,7 @@ execFileSync("nasm", ["-f", "bin", "-o", bin, path.join(__dirname, "vmware.asm")
 const image = new Uint8Array(1474560);
 image.set(fs.readFileSync(bin));
 
-const EXPECTED = "00000006 564D5868 00000001 3442554A W00000004 00000020 00004000 0000BFFF Z";
+const EXPECTED = "00000006 564D5868 00000001 3442554A W00000004 00000020 00004000 0000BFFF C00000003 00216968 T FFFFFFFF Z";
 
 const emulator = new V86({
     bios: { url: path.join(__dirname, "../../bios/seabios.bin") },
@@ -30,8 +31,9 @@ const emulator = new V86({
     log_level: 0,
 });
 
-let serial = "", absolute = null;
+let serial = "", absolute = null, clipboard_guest = null, sent_clipboard = false;
 emulator.bus.register("vmware-absolute-mouse", a => { absolute = a; });
+emulator.bus.register("vmware-clipboard-guest", text => { clipboard_guest = new TextDecoder().decode(text); });
 const timeout = setTimeout(() => finish("timeout"), 60_000);
 emulator.add_listener("serial0-output-byte", function(byte)
 {
@@ -40,6 +42,11 @@ emulator.add_listener("serial0-output-byte", function(byte)
     {
         emulator.bus.send("mouse-click", [true, false, false]);
         emulator.bus.send("mouse-absolute", [256, 768, 1024, 1024]);
+    }
+    if(byte === 0x43 && !sent_clipboard) // C: the host's clipboard text
+    {
+        sent_clipboard = true;
+        emulator.bus.send("vmware-clipboard-host", new TextEncoder().encode("hi!"));
     }
     if(serial.endsWith("Z")) setTimeout(() => finish(), 50);
 });
@@ -52,6 +59,7 @@ function finish(why)
     // (the click before the first move queues nothing: no position yet)
     if(serial !== EXPECTED) failures.push(`serial "${serial}", expected "${EXPECTED}"`);
     if(absolute !== true) failures.push("vmware-absolute-mouse: " + absolute);
+    if(clipboard_guest !== "abcde") failures.push("vmware-clipboard-guest: " + JSON.stringify(clipboard_guest));
     if(why) failures.push(why);
     if(failures.length) { console.log("FAIL\n" + failures.join("\n")); process.exit(1); }
     console.log("vmware: ok (" + serial + ")");

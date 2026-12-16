@@ -89,7 +89,7 @@ pub unsafe fn rtc_init(date_now: f64, now: f64) {
     r.last_update = date_now;
 }
 
-unsafe fn date_now() -> f64 { (js::microtick() + DATE_OFFSET).floor() }
+pub unsafe fn date_now() -> f64 { (js::microtick() + DATE_OFFSET).floor() }
 
 /// (year, month 1..12, day 1..31, hour, minute, second, weekday 0 = Sunday) of milliseconds since 1970, UTC
 fn civil(ms: f64) -> (i64, i64, i64, i64, i64, i64, i64) {

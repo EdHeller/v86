@@ -1,5 +1,4 @@
-import { REG_EAX, REG_EBX, REG_ECX, REG_EDX, LOG_OTHER } from "./const.js";
-import { dbg_log } from "./log.js";
+import { REG_EAX } from "./const.js";
 
 // For Types Only
 import { CPU } from "./cpu.js";
@@ -8,22 +7,8 @@ import { BusConnector } from "./bus.js";
 const VMWARE_PORT = 0x5658;
 const VMWARE_MAGIC = 0x564D5868;
 
-const CMD_GETSELLENGTH = 6;
-const CMD_GETNEXTPIECE = 7;
-const CMD_SETSELLENGTH = 8;
-const CMD_SETNEXTPIECE = 9;
-const CMD_GETVERSION = 10;
-const CMD_GETTIME = 23;
-const CMD_ABSPOINTER_DATA = 39;
-const CMD_ABSPOINTER_STATUS = 40;
-const CMD_ABSPOINTER_COMMAND = 41;
 
-const ABSPOINTER_ENABLE = 0x45414552;
-const ABSPOINTER_DISABLE = 0x000000F5;
-const ABSPOINTER_RELATIVE = 0x4C455252;
-const ABSPOINTER_ABSOLUTE = 0x53424152;
 
-const READ_ID = 0x3442554A;
 
 const BUTTON_LEFT = 0x20;
 const BUTTON_RIGHT = 0x10;
@@ -33,10 +18,7 @@ const BUTTON_MIDDLE = 0x08;
 // rather than absolute positions (VMMOUSE_RELATIVE_PACKET in the guest
 // drivers). Used while the host pointer is locked and no meaningful absolute
 // position exists.
-const RELATIVE_PACKET = 0x00010000;
 
-const QUEUE_MAX = 1024;
-const CLIP_MAX = 0x10000;
 
 /**
  * VMware backdoor (port 0x5658). Lets a guest driver read absolute pointer
@@ -66,19 +48,14 @@ export function VMwareMouse(cpu, bus)
     this.core = core;
     core["vmware_init"]();
 
-    /** @type {Uint8Array} host→guest text staged for the guest to read */
-    this.clip_out = new Uint8Array(0);
-    this.clip_out_cursor = 0;
-    this.clip_out_fresh = false;
-    /** @type {Uint8Array} guest→host text being received */
-    this.clip_in = new Uint8Array(0);
-    this.clip_in_cursor = 0;
-
+    // the clipboard (commands 6-9) and GETTIME are the core's too (src/rust/cpu/vmware.rs); the guest's clipboard
+    // and the pointer's mode come back as events (CPU.prototype.drain_core_events)
+    core["vmware_set_timezone"](-new Date().getTimezoneOffset());
     this.bus.register("vmware-clipboard-host", function(data)
     {
-        this.clip_out = data.length > CLIP_MAX ? data.subarray(0, CLIP_MAX) : data;
-        this.clip_out_cursor = 0;
-        this.clip_out_fresh = true;
+        const at = cpu.bytes_to_core(data);
+        core["vmware_clipboard_host"](at, data.length);
+        core["v86_free"](at);
     }, this);
 
     /**
@@ -160,89 +137,12 @@ export function VMwareMouse(cpu, bus)
 
 VMwareMouse.prototype.port_read32 = function()
 {
-    const reg32 = this.cpu.reg32;
-    if(reg32[REG_EAX] !== VMWARE_MAGIC)
+    // (32-bit reads through JavaScript: the core answers with the magic, all ones without)
+    if(this.cpu.reg32[REG_EAX] !== VMWARE_MAGIC)
     {
         return 0xFFFFFFFF | 0;
     }
-
-    switch(reg32[REG_ECX] & 0xFFFF)
-    {
-        case CMD_GETVERSION:
-        case CMD_ABSPOINTER_STATUS:
-        case CMD_ABSPOINTER_DATA:
-        case CMD_ABSPOINTER_COMMAND:
-            // (the pointer's: the core answers these, also when they come through JavaScript)
-            return this.core["vmware_read32"]();
-
-        case CMD_GETSELLENGTH:
-            if(!this.clip_out_fresh)
-            {
-                return 0xFFFFFFFF | 0;
-            }
-            this.clip_out_fresh = false;
-            this.clip_out_cursor = 0;
-            return this.clip_out.length;
-
-        case CMD_GETNEXTPIECE:
-        {
-            const c = this.clip_out;
-            let i = this.clip_out_cursor;
-            const v = (c[i] | 0) | (c[i + 1] | 0) << 8 |
-                      (c[i + 2] | 0) << 16 | (c[i + 3] | 0) << 24;
-            this.clip_out_cursor = i + 4;
-            return v;
-        }
-
-        case CMD_SETSELLENGTH:
-        {
-            const n = Math.min(reg32[REG_EBX] >>> 0, CLIP_MAX);
-            this.clip_in = new Uint8Array(n);
-            this.clip_in_cursor = 0;
-            if(n === 0)
-            {
-                this.bus.send("vmware-clipboard-guest", this.clip_in);
-            }
-            return 0;
-        }
-
-        case CMD_SETNEXTPIECE:
-        {
-            const c = this.clip_in;
-            const v = reg32[REG_EBX] >>> 0;
-            let i = this.clip_in_cursor;
-            if(i < c.length) c[i++] = v;
-            if(i < c.length) c[i++] = v >>> 8;
-            if(i < c.length) c[i++] = v >>> 16;
-            if(i < c.length) c[i++] = v >>> 24;
-            this.clip_in_cursor = i;
-            if(i >= c.length)
-            {
-                this.bus.send("vmware-clipboard-guest", c);
-                this.clip_in = new Uint8Array(0);
-                this.clip_in_cursor = 0;
-            }
-            return 0;
-        }
-
-        case CMD_GETTIME:
-        {
-            // EAX = host time in seconds since the Unix epoch (UTC),
-            // EBX = remaining microseconds, ECX = maximum time lag in
-            // microseconds, EDX = host's offset from UTC in minutes (east
-            // positive). Deprecated upstream in favour of GETTIMEFULL because
-            // EAX overflows as a signed value in 2038, but it's the simplest
-            // command a 32-bit guest agent can consume — read unsigned it's
-            // good until 2106.
-            const now = Date.now();
-            reg32[REG_EBX] = now % 1000 * 1000;
-            reg32[REG_ECX] = 1000000;
-            reg32[REG_EDX] = -new Date(now).getTimezoneOffset();
-            return now / 1000 >>> 0;
-        }
-
-    }
-    return 0xFFFFFFFF | 0;
+    return this.core["vmware_read32"]();
 };
 
 VMwareMouse.prototype.get_state = function()

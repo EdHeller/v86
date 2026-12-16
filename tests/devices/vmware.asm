@@ -1,6 +1,7 @@
 ; The VMware backdoor's pointer from a boot sector: GETVERSION, the absolute pointer enabled (its READ_ID), absolute
-; mode, then (after "W" on COM1, when the harness moves the host mouse) the status and the packet. Values on COM1 as
-; 8 hex digits and a space, "Z" at the end. Run by tests/devices/vmware.js.
+; mode, then (after "W" on COM1, when the harness moves the host mouse) the status and the packet; the legacy text
+; clipboard both ways (after "C", when the harness hands over the host's text), GETTIME and an unknown command.
+; Values on COM1 as 8 hex digits and a space, "Z" at the end. Run by tests/devices/vmware.js.
 bits 16
 org 0x7C00
     cli
@@ -46,6 +47,45 @@ org 0x7C00
     call hex                ; x 00004000 (a quarter)
     pop eax
     call hex                ; y 0000BFFF (three quarters of 0xFFFF)
+
+    ; the clipboard: "C" asks the harness for the host's text ("hi!"), read when it is there
+    mov dx, 0x3F8
+    mov al, 'C'
+    out dx, al
+.wclip:
+    mov cx, 6               ; GETSELLENGTH
+    call door
+    cmp eax, 0xFFFFFFFF
+    je .wclip
+    call hex                ; 00000003
+    mov cx, 7               ; GETNEXTPIECE
+    call door
+    call hex                ; 00216968 ("hi!")
+    mov cx, 8               ; SETSELLENGTH: the guest's text, "abcde"
+    mov ebx, 5
+    call door
+    mov cx, 9               ; SETNEXTPIECE
+    mov ebx, 0x64636261
+    call door
+    mov cx, 9
+    mov ebx, 0x65
+    call door
+    ; GETTIME: after November 2023 (T), else t
+    mov cx, 23
+    call door
+    mov dx, 0x3F8
+    cmp eax, 0x6553F100
+    mov al, 'T'
+    ja .tok
+    mov al, 't'
+.tok:
+    out dx, al
+    mov al, ' '
+    out dx, al
+    mov cx, 99              ; an unknown command: all ones
+    call door
+    call hex                ; FFFFFFFF
+
     mov dx, 0x3F8
     mov al, 'Z'
     out dx, al
