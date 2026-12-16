@@ -35,8 +35,6 @@ export function PCI(cpu, machine_type)
 
     this.pci_addr32 = view(Int32Array, memory, base + 65536, 1);
     this.pci_value32 = new Int32Array(this.pci_value.buffer);
-    this.pci_response32 = view(Int32Array, memory, base + 65540, 1);
-    this.pci_status32 = view(Int32Array, memory, base + 65544, 1);
 
     this.device_spaces = [];
     this.devices = [];
@@ -280,89 +278,10 @@ PCI.prototype.set_state = function(state)
 
 PCI.prototype.pci_query = function()
 {
-    var dbg_line = "query";
-
-    // Bit | .31                     .0
-    // Fmt | EBBBBBBBBDDDDDFFFRRRRRR00
-
-    var bdf = this.pci_addr[2] << 8 | this.pci_addr[1],
-        addr = this.pci_addr[0] & 0xFC,
-        //devfn = bdf & 0xFF,
-        //bus = bdf >> 8,
-        dev = bdf >> 3 & 0x1F,
-        //fn = bdf & 7,
-        enabled = this.pci_addr[3] >> 7;
-
-    dbg_line += " enabled=" + enabled;
-    dbg_line += " bdf=" + h(bdf, 4);
-    dbg_line += " dev=" + h(dev, 2);
-    dbg_line += " addr=" + h(addr, 2);
-
-    var device = this.device_spaces[bdf];
-
-    if(device !== undefined)
-    {
-        this.pci_status32[0] = 0x80000000 | 0;
-
-        if(addr < 256)
-        {
-            this.pci_response32[0] = device[addr >> 2];
-        }
-        else
-        {
-            // required by freebsd-9.1
-            this.pci_response32[0] = 0;
-        }
-
-        dbg_line += " " + h(this.pci_addr32[0] >>> 0, 8) + " -> " + h(this.pci_response32[0] >>> 0, 8);
-
-        if(addr >= 256)
-        {
-            dbg_line += " (undef)";
-        }
-
-        dbg_line += " (" + this.devices[bdf].name + ")";
-
-        dbg_log(dbg_line, LOG_PCI);
-    }
-    else
-    {
-        this.pci_response32[0] = -1;
-        this.pci_status32[0] = 0;
-    }
+    // (the core's: src/rust/cpu/pci.rs)
+    this.cpu.wm.exports["pci_query"]();
 };
 
-PCI.prototype.pci_write8_raw = function(address, written)
-{
-    var bdf = address >> 8 & 0xFFFF;
-    var addr = address & 0xFF;
-
-    if(!this.device_spaces[bdf])
-    {
-        return;
-    }
-    var space = new Uint8Array(this.memory.buffer, this.space_base + bdf * 256, 256);
-    var device = this.devices[bdf];
-
-    dbg_assert(!(addr >= 0x10 && addr < 0x2C || addr >= 0x30 && addr < 0x34),
-               "PCI: Expected 32-bit write, got 8-bit (addr: " + h(addr) + ")");
-
-    dbg_log("PCI write8 dev=" + h(bdf >> 3, 2) + " (" + device.name + ") addr=" + h(addr, 4) +
-            " value=" + h(written, 2), LOG_PCI);
-
-    space[addr] = written;
-
-    if(bdf === 0 && addr >= 0x59 && addr <= 0x5F)
-    {
-        this.update_pam();
-    }
-};
-
-/**
- * i440FX programmable attribute map (config bytes 0x59-0x5F): a region set to read-only (01)
- * reads RAM and drops writes. Regions: 0x59 bits 5:4 = F0000, then 0x5A-0x5F two per byte
- * (bits 1:0 and 5:4) from C0000 in steps of 16 KB up to EFFFF.
- */
 /**
  * A byte of a function's configuration space (ECAM reads), all ones where
  * there is none
@@ -384,180 +303,38 @@ PCI.prototype.update_pam = function()
     this.cpu.wm.exports["pci_update_pam"]();
 };
 
-PCI.prototype.pci_write16_raw = function(address, written)
+/**
+ * A configuration write through JavaScript: the core's (src/rust/cpu/pci.rs pci_config_write), then the hooks:
+ * a relocatable memory BAR's device moves it, plugin devices hear of the write
+ * @param {number} address
+ * @param {number} size in bytes
+ * @param {number} written
+ */
+PCI.prototype.pci_write = function(address, size, written)
 {
-    dbg_assert((address & 1) === 0);
-
-    var bdf = address >> 8 & 0xFFFF;
-    var addr = address & 0xFF;
-
-    if(!this.device_spaces[bdf])
+    const moved = this.cpu.wm.exports["pci_config_write"](address, size * 8, written);
+    if(moved)
     {
-        return;
+        const bdf = address >> 8 & 0xFFFF;
+        dbg_log("PCI " + h(bdf, 4) + " (" + this.devices[bdf].name + ") BAR" + (moved - 1) + " moved", LOG_PCI);
+        this.devices[bdf].pci_bars[moved - 1].on_move((this.space32(bdf)[4 + moved - 1] & ~0xF) >>> 0);
     }
-    var space = new Uint16Array(this.memory.buffer, this.space_base + bdf * 256, 128);
-    var device = this.devices[bdf];
-
-    if(addr >= 0x10 && addr < 0x2C)
-    {
-        // Bochs bios
-        dbg_log("Warning: PCI: Expected 32-bit write, got 16-bit (addr: " + h(addr) + ")");
-        return;
-    }
-
-    dbg_assert(!(addr >= 0x30 && addr < 0x34),
-        "PCI: Expected 32-bit write, got 16-bit (addr: " + h(addr) + ")");
-
-    dbg_log("PCI writ16 dev=" + h(bdf >> 3, 2) + " (" + device.name + ") addr=" + h(addr, 4) +
-            " value=" + h(written, 4), LOG_PCI);
-
-    space[addr >>> 1] = written;
-
-    if(bdf === 0 && !this.q35 && addr >= 0x58 && addr <= 0x5F)
-    {
-        this.update_pam();
-    }
-};
-
-PCI.prototype.pci_write32_raw = function(address, written)
-{
-    dbg_assert((address & 3) === 0);
-
-    var bdf = address >> 8 & 0xFFFF;
-    var addr = address & 0xFF;
-
-    var space = this.device_spaces[bdf];
-    var device = this.devices[bdf];
-
-    if(!space)
-    {
-        return;
-    }
-
-    if(addr >= 0x10 && addr < 0x28)
-    {
-        var bar_nr = addr - 0x10 >> 2;
-        var bar = device.pci_bars[bar_nr];
-
-        dbg_log("BAR" + bar_nr + " exists=" + (bar ? "y" : "n") + " changed from " + h(space[addr >> 2]) + " to " +
-                h(written >>> 0) + " dev=" + h(bdf >> 3, 2) + " (" + device.name + ") ", LOG_PCI);
-
-        if(bar)
-        {
-            dbg_assert(!(bar.size & bar.size - 1), "bar size should be power of 2");
-
-            var space_addr = addr >> 2;
-            var type = space[space_addr] & 1;
-
-            if((written | 3 | bar.size - 1)  === -1) // size check
-            {
-                written = ~(bar.size - 1) | type;
-
-                if(type === 0)
-                {
-                    space[space_addr] = written;
-                }
-            }
-            else
-            {
-                if(type === 0 && bar.on_move)
-                {
-                    // memory, relocatable (plugin devices)
-                    var base = written & ~0xF;
-                    space[space_addr] = base | space[space_addr] & 0xF;
-                    bar.on_move(base >>> 0);
-                }
-                else if(type === 0)
-                {
-                    // memory
-                    var original_bar = bar.original_bar;
-
-                    if((written & ~0xF) !== (original_bar & ~0xF))
-                    {
-                        // seabios
-                        dbg_log("Warning: Changing memory bar not supported, ignored", LOG_PCI);
-                    }
-
-                    // changing isn't supported yet, reset to default
-                    space[space_addr] = original_bar;
-                }
-            }
-
-            if(type === 1)
-            {
-                // io
-                dbg_assert(type === 1);
-
-                var from = space[space_addr] & ~1 & 0xFFFF;
-                var to = written & ~1 & 0xFFFF;
-                dbg_log("io bar changed from " + h(from >>> 0, 8) +
-                        " to " + h(to >>> 0, 8) + " size=" + bar.size, LOG_PCI);
-                this.set_io_bars(bar, from, to);
-                space[space_addr] = written | 1;
-            }
-        }
-        else
-        {
-            space[addr >> 2] = 0;
-        }
-
-        dbg_log("BAR effective value: " + h(space[addr >> 2] >>> 0), LOG_PCI);
-    }
-    else if(addr === 0x30)
-    {
-        dbg_log("PCI write rom address dev=" + h(bdf >> 3, 2) + " (" + device.name + ")" +
-                " value=" + h(written >>> 0, 8), LOG_PCI);
-
-        if(device.pci_rom_size)
-        {
-            if((written | 0x7FF) === (0xFFFFFFFF|0))
-            {
-                space[addr >> 2] = -device.pci_rom_size | 0;
-            }
-            else
-            {
-                space[addr >> 2] = device.pci_rom_address | 0;
-            }
-        }
-        else
-        {
-            space[addr >> 2] = 0;
-        }
-    }
-    else if(addr === 0x04)
-    {
-        dbg_log("PCI write dev=" + h(bdf >> 3, 2) + " (" + device.name + ") addr=" + h(addr, 4) +
-                " value=" + h(written >>> 0, 8), LOG_PCI);
-    }
-    else
-    {
-        dbg_log("PCI write dev=" + h(bdf >> 3, 2) + " (" + device.name + ") addr=" + h(addr, 4) +
-                " value=" + h(written >>> 0, 8), LOG_PCI);
-        space[addr >>> 2] = written;
-
-        if(bdf === 0 && !this.q35 && addr >= 0x58 && addr <= 0x5F)
-        {
-            this.update_pam();
-        }
-    }
+    this.config_written(address, size);
 };
 
 PCI.prototype.pci_write8 = function(address, written)
 {
-    this.pci_write8_raw(address, written);
-    this.config_written(address, 1);
+    this.pci_write(address, 1, written);
 };
 
 PCI.prototype.pci_write16 = function(address, written)
 {
-    this.pci_write16_raw(address, written);
-    this.config_written(address, 2);
+    this.pci_write(address, 2, written);
 };
 
 PCI.prototype.pci_write32 = function(address, written)
 {
-    this.pci_write32_raw(address, written);
-    this.config_written(address, 4);
+    this.pci_write(address, 4, written);
 };
 
 /**
@@ -616,7 +393,6 @@ PCI.prototype.register_device = function(device)
         var type = bar_base & 1;
         dbg_log("device "+ device.name +" register bar of size "+bar.size +" at " + h(bar_base), LOG_PCI);
 
-        bar.original_bar = bar_base;
         // (the core sizes and moves it: src/rust/cpu/pci.rs; I/O BARs through its port map)
         this.cpu.pci_set_bar(device_id, i, bar.size, type === 0 && !!bar.on_move);
     }
@@ -660,13 +436,6 @@ PCI.prototype.update_flags = function(bdf)
     // (the host bridge's PAM bytes are the core's too: pci_update_pam)
     const js_writes = !device || this.q35 || device.on_command_change || device.on_config_write;
     this.cpu.pci_set_flags(bdf, device ? 1 | (js_writes ? 2 : 0) : 0);
-};
-
-PCI.prototype.set_io_bars = function(bar, from, to)
-{
-    dbg_log("Move io bars: from=" + h(from) + " to=" + h(to) + " count=" + bar.size, LOG_PCI);
-    // (the core's port map: src/io.js looks its entries up through it)
-    this.cpu.io_ports_move(bar.original_bar & ~1 & 0xFFFF, bar.size, from, to);
 };
 
 PCI.prototype.raise_irq = function(pci_id)

@@ -1,5 +1,6 @@
 // PCI configuration mechanism #1 (ports 0xCF8 and 0xCFC) and the configuration spaces of every function, the BARs
-// (sizing, I/O moves) and the ROM address. Was src/pci.js, which keeps registering devices, the moves of
+// (sizing, I/O moves) and the ROM address, also for the writes that come through JavaScript (pci_config_write). Was
+// src/pci.js, which keeps registering devices, the moves of
 // relocatable memory BARs (their devices' on_move), the PAM registers,
 // the hooks of plugin devices, the reset sequence of 0xCF9, interrupt routing and the snapshot format; it works on
 // the spaces in this module's memory. http://wiki.osdev.org/PCI
@@ -281,6 +282,68 @@ pub unsafe fn pci_port_write(port: i32, size: i32, value: i32) {
         pci_update_pam();
     }
     super::acpi::config_written(bdf);
+}
+
+/// The address register's query (src/pci.js's fallback for byte 3 of 0xCF8)
+#[no_mangle]
+pub unsafe fn pci_query() { pci().query() }
+
+/// A configuration write that comes through JavaScript (a function with hooks, the Q35 chipset's, ECAM, the
+/// workers' and debugging accesses), by the rules src/pci.js's pci_write8/16/32_raw had: 8-bit writes are plain
+/// bytes, 16-bit ones skip the BARs, 32-bit ones size and move the BARs and the ROM address and leave the
+/// command/status dword alone. src/pci.js runs the device's hooks after it.
+/// Returns 1 + the BAR's number when a relocatable memory BAR was moved (its device's on_move: the new base is in
+/// the configuration space), else 0.
+#[no_mangle]
+pub unsafe fn pci_config_write(address: i32, size: i32, written: i32) -> i32 {
+    let bdf = (address >> 8 & 0xFFFF) as usize;
+    let offset = (address & 0xFF) as usize;
+    if bdf >= 256 || pci().flags[bdf] & FLAG_PRESENT == 0 {
+        return 0;
+    }
+    let space = &mut pci().spaces[bdf];
+    let i440fx_pam = |offset: usize| bdf == 0 && !Q35 && (0x58..=0x5F).contains(&offset);
+    match size {
+        8 => {
+            let shift = (offset & 3) * 8;
+            space[offset >> 2] = space[offset >> 2] & !(0xFF << shift) | (written & 0xFF) << shift;
+            if bdf == 0 && (0x59..=0x5F).contains(&offset) {
+                pci_update_pam();
+            }
+        },
+        16 => {
+            if (0x10..0x2C).contains(&offset) {
+                // (the Bochs BIOS's)
+                return 0;
+            }
+            let shift = (offset & 2) * 8;
+            space[offset >> 2] = space[offset >> 2] & !(0xFFFF << shift) | (written & 0xFFFF) << shift;
+            if i440fx_pam(offset) {
+                pci_update_pam();
+            }
+        },
+        _ => {
+            let at = offset >> 2;
+            if (0x10..0x28).contains(&offset) {
+                if relocation(bdf, offset, written) {
+                    let base = written & !0xF;
+                    space[at] = base | space[at] & 0xF;
+                    return 1 + ((offset - 0x10) >> 2) as i32;
+                }
+                bar_write(bdf, offset, written);
+            }
+            else if offset == 0x30 {
+                bar_write(bdf, offset, written);
+            }
+            else if offset != 0x04 {
+                space[at] = written;
+                if i440fx_pam(offset) {
+                    pci_update_pam();
+                }
+            }
+        },
+    }
+    0
 }
 
 /// The host bridge's programmable attribute map (the i440FX's PAM0-PAM6 at config 0x59-0x5F, the Q35 MCH's at

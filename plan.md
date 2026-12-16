@@ -909,3 +909,13 @@ Progress (branch `Vibe-Claude-rust-only`):
   from the short command blocks; tests/usb.mjs on UHCI and xHCI, i440FX and Q35, a write read back with O_DIRECT,
   a save/restore round trip; suites passed. (build/v64.wasm, the release core the source tree loads, had been
   stale since 18:48: no Rust changed in the steps between.)
+- 2026-12-16 PCI configuration writes: the ones that still come through JavaScript (functions with hooks, the Q35
+  chipset's, ECAM, workers) are the core's too now (src/rust/cpu/pci.rs pci_config_write, with pci.js's old
+  rules: 8-bit plain bytes, 16-bit ones skip the BARs, 32-bit ones size/move the BARs and the ROM address and leave
+  the command/status dword alone), and so is the address register's query (pci_query). pci.js keeps registering
+  devices, the hooks (a relocatable BAR's on_move, which the core reports; on_command_change, on_config_write),
+  0xCF9's reset, interrupt routing glue and the snapshot format: its pci_write8/16/32_raw and set_io_bars are
+  gone (-250 lines). Checked (scratchpad pcidiff.mjs): HEAD's pci.js and the new one on the same core, 6 runs of
+  20000-30000 random 8/16/32-bit writes (BARs incl. sizing, command, ROM, PAM, every function) on i440FX and Q35
+  with xHCI, HD Audio and ne2k: the same 256 configuration spaces and the same BAR moves; tests/q35.mjs with
+  SeaBIOS and UEFI, tests/usb.mjs (xHCI on both machines, UHCI on Q35), hd_audio on both; suites passed.
