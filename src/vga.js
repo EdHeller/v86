@@ -71,7 +71,9 @@ const VGA_REG_FIELDS = [
     "crtc_mode", "port_3DA_value",
 ];
 const VGA_REG_EVENTS = 32;
-const VGA_EVENT_REDRAW = 1, VGA_EVENT_REPLOT = 2, VGA_EVENT_CURSOR = 4, VGA_EVENT_CURSOR_SCANLINE = 8;
+const VGA_EVENT_REDRAW = 1, VGA_EVENT_REPLOT = 2, VGA_EVENT_CURSOR = 4, VGA_EVENT_CURSOR_SCANLINE = 8,
+    VGA_EVENT_SIZE = 16, VGA_EVENT_LAYERS = 32, VGA_EVENT_MODE = 64, VGA_EVENT_FONT = 128, VGA_EVENT_FONT_PLANE = 256,
+    VGA_EVENT_FONT_PAGE = 512, VGA_EVENT_SVGA_OFF = 1024;
 const VGA_CORE_DIRTY_MIN = 14, VGA_CORE_DIRTY_MAX = 15, VGA_CORE_TEXT_DIRTY = 16;
 const VGA_CORE_TEXT_BITS = 72;
 const VGA_CORE_MEMORY = 72 + 4096;
@@ -995,10 +997,19 @@ VGAScreen.prototype.sync_from_core = function()
     if(events)
     {
         regs[VGA_REG_EVENTS] = 0;
+        // (the register writes are the core's, src/rust/cpu/vga_legacy.rs: here what the display follows, in the
+        // order the handlers here did it)
+        if(events & VGA_EVENT_SVGA_OFF) this.svga_bank_offset = 0;
+        if(events & VGA_EVENT_MODE) this.screen.set_mode(!!this.graphical_mode);
+        if(events & VGA_EVENT_SIZE) this.update_vga_size();
+        if(events & VGA_EVENT_LAYERS) this.update_layers();
         if(events & VGA_EVENT_REPLOT) this.complete_replot();
         else if(events & VGA_EVENT_REDRAW) this.complete_redraw();
         if(events & VGA_EVENT_CURSOR) this.update_cursor();
         if(events & VGA_EVENT_CURSOR_SCANLINE) this.update_cursor_scanline();
+        if(events & VGA_EVENT_FONT_PLANE) this.set_font_bitmap(true);
+        else if(events & VGA_EVENT_FONT) this.set_font_bitmap(false);
+        if(events & VGA_EVENT_FONT_PAGE) this.set_font_page();
     }
 
     const fields = new Int32Array(this.cpu.wasm_memory.buffer, this.core_base, 17);

@@ -401,6 +401,19 @@ pub const EVENT_REDRAW: i32 = 1;
 pub const EVENT_REPLOT: i32 = 2;
 pub const EVENT_CURSOR: i32 = 4;
 pub const EVENT_CURSOR_SCANLINE: i32 = 8;
+/// the screen's size and mode follow the registers (vga.js update_vga_size)
+pub const EVENT_SIZE: i32 = 16;
+/// the screen's layers follow the start address, panning, split line, blanking (vga.js update_layers)
+pub const EVENT_LAYERS: i32 = 32;
+/// text or graphics (the screen adapter's set_mode)
+pub const EVENT_MODE: i32 = 64;
+/// the font again from plane 2 (vga.js set_font_bitmap(false)), or once its upload ended (FONT_PLANE: true)
+pub const EVENT_FONT: i32 = 128;
+pub const EVENT_FONT_PLANE: i32 = 256;
+/// the character map select changed in text mode (vga.js set_font_page)
+pub const EVENT_FONT_PAGE: i32 = 512;
+/// a deferred VBE disable was committed: the SVGA bank offset goes back to 0
+pub const EVENT_SVGA_OFF: i32 = 1024;
 
 // (the layout is read by src/vga.js: 34 32-bit fields, then the other CRT controller registers at 136)
 #[repr(C)]
@@ -491,28 +504,9 @@ pub unsafe fn vga_regs_init() { regs().present = 1; }
 
 /// Whether the core can take a write of `value` to the data register of the given block at register `index`
 /// without JavaScript (see above). block: 0 attribute (data phase), 1 sequencer, 2 graphics, 3 CRT controller
-unsafe fn data_write_servable(block: u8, index: i32, value: i32) -> bool {
-    let r = regs();
-    let v = vga();
-    match block {
-        0 => index < 0x10 || index == 0x12 || index == 0x14 || index > 0x14 || index == 0x11,
-        1 => match index {
-            // (closing the font plane in text mode uploads the font)
-            0x02 => !(v.graphical_mode == 0 && v.plane_write_bm & 4 != 0 && value & 4 == 0),
-            0x04 => true,
-            0x01 | 0x03 => false,
-            _ => true,
-        },
-        2 => index != 6,
-        _ => match index {
-            0xA | 0xB | 0xE | 0xF => true,
-            0x1 | 0x2 | 0x7 | 0x8 | 0x9 | 0xC | 0xD | 0x12 | 0x13 | 0x14 | 0x15 | 0x17 | 0x18 => false,
-            _ => {
-                let _ = r;
-                true
-            },
-        },
-    }
+unsafe fn data_write_servable(_block: u8, _index: i32, _value: i32) -> bool {
+    // (every register write is the core's: what the display has to follow goes out as events, see EVENT_*)
+    true
 }
 
 /// Whether the core answers this access to a register port itself
@@ -526,15 +520,7 @@ pub unsafe fn ports_serve(port: i32, size: i32, value: i32, write: bool) -> bool
         return false;
     }
     match (port, write, size) {
-        (0x3C0, true, 8) => {
-            if r.attribute_controller_index == -1 {
-                // the index phase: a change of the palette source changes the layers
-                (r.palette_source & 0x20) == (value & 0x20)
-            }
-            else {
-                data_write_servable(0, r.attribute_controller_index, value)
-            }
-        },
+        (0x3C0, true, 8) => true,
         (0x3C0, false, _) => true,
         (0x3C1, false, 8) => true,
         (0x3C2, true, 8) => true,
@@ -682,6 +668,33 @@ unsafe fn data_write(block: u8, index: i32, value: i32) {
             }
             else {
                 match index {
+                    0x10 => {
+                        if r.attribute_mode != value {
+                            let previous = r.attribute_mode;
+                            r.attribute_mode = value;
+                            if v.svga_enabled != 0 && r.dispi_enable_value & 1 == 0 {
+                                // the deferred VBE disable is committed (vga.js port1CF_write, index 4)
+                                v.svga_enabled = 0;
+                                r.events |= EVENT_SVGA_OFF;
+                            }
+                            let is_graphical = value & 1;
+                            if v.svga_enabled == 0 && v.graphical_mode != is_graphical {
+                                v.graphical_mode = is_graphical;
+                                r.events |= EVENT_MODE;
+                            }
+                            if (previous ^ value) & 0x40 != 0 {
+                                // the PEL width changed: the pixel buffer is invalid
+                                r.events |= EVENT_REPLOT;
+                            }
+                            r.events |= EVENT_SIZE | EVENT_REDRAW | EVENT_FONT;
+                        }
+                    },
+                    0x13 => {
+                        if r.horizontal_panning != value {
+                            r.horizontal_panning = value & 0xF;
+                            r.events |= EVENT_LAYERS;
+                        }
+                    },
                     0x12 => {
                         if r.color_plane_enable != value {
                             r.color_plane_enable = value;
@@ -699,7 +712,30 @@ unsafe fn data_write(block: u8, index: i32, value: i32) {
             }
         },
         1 => match index {
-            0x02 => v.plane_write_bm = value,
+            0x01 => {
+                let previous = r.clocking_mode;
+                r.clocking_mode = value;
+                if (previous ^ value) & 0x20 != 0 {
+                    // the screen disable bit
+                    r.events |= EVENT_LAYERS;
+                }
+                r.events |= EVENT_FONT;
+            },
+            0x02 => {
+                let previous = v.plane_write_bm;
+                v.plane_write_bm = value;
+                if v.graphical_mode == 0 && previous & 4 != 0 && value & 4 == 0 {
+                    // the end of a write to the font's plane 2
+                    r.events |= EVENT_FONT_PLANE;
+                }
+            },
+            0x03 => {
+                let previous = r.character_map_select;
+                r.character_map_select = value;
+                if v.graphical_mode == 0 && previous != value {
+                    r.events |= EVENT_FONT_PAGE;
+                }
+            },
             0x04 => v.sequencer_memory_mode = value,
             _ => {},
         },
@@ -716,11 +752,118 @@ unsafe fn data_write(block: u8, index: i32, value: i32) {
                     r.events |= EVENT_REPLOT;
                 }
             },
+            6 => {
+                if v.miscellaneous_graphics_register != value {
+                    v.miscellaneous_graphics_register = value;
+                    r.events |= EVENT_SIZE;
+                }
+            },
             7 => v.color_dont_care = value,
             8 => v.planar_bitmap = value,
             _ => {},
         },
         _ => match index {
+            0x1 => {
+                if r.horizontal_display_enable_end != value {
+                    r.horizontal_display_enable_end = value;
+                    r.events |= EVENT_SIZE;
+                }
+            },
+            0x2 => {
+                if r.horizontal_blank_start != value {
+                    r.horizontal_blank_start = value;
+                    r.events |= EVENT_SIZE;
+                }
+            },
+            0x7 => {
+                let previous_vdee = r.vertical_display_enable_end;
+                r.vertical_display_enable_end &= 0xFF;
+                r.vertical_display_enable_end |= (value << 3 & 0x200) | (value << 7 & 0x100);
+                if previous_vdee != r.vertical_display_enable_end {
+                    r.events |= EVENT_SIZE;
+                }
+                r.line_compare = (r.line_compare & 0x2FF) | (value << 4 & 0x100);
+                let previous_vbs = r.vertical_blank_start;
+                r.vertical_blank_start = (r.vertical_blank_start & 0x2FF) | (value << 5 & 0x100);
+                if previous_vbs != r.vertical_blank_start {
+                    r.events |= EVENT_SIZE;
+                }
+                r.events |= EVENT_LAYERS;
+            },
+            0x8 => {
+                r.preset_row_scan = value;
+                r.events |= EVENT_LAYERS;
+            },
+            0x9 => {
+                let previous_max_scan_line = r.max_scan_line;
+                r.max_scan_line = value;
+                r.line_compare = (r.line_compare & 0x1FF) | (value << 3 & 0x200);
+                let previous_vbs = r.vertical_blank_start;
+                r.vertical_blank_start = (r.vertical_blank_start & 0x1FF) | (value << 4 & 0x200);
+                if (previous_max_scan_line ^ r.max_scan_line) & 0x9F != 0 || previous_vbs != r.vertical_blank_start {
+                    r.events |= EVENT_SIZE;
+                }
+                r.events |= EVENT_CURSOR_SCANLINE | EVENT_LAYERS | EVENT_FONT;
+            },
+            0xC | 0xD => {
+                let (shift, keep) = if index == 0xC { (8, 0xFF) } else { (0, 0xFF00) };
+                if (r.start_address >> shift & 0xFF) != value {
+                    r.start_address = r.start_address & keep | value << shift;
+                    r.events |= EVENT_LAYERS;
+                    if !r.crtc_mode & 0x3 != 0 {
+                        // the address substitution depends on the starting row and column
+                        r.events |= EVENT_REPLOT;
+                    }
+                }
+            },
+            0x12 => {
+                if (r.vertical_display_enable_end & 0xFF) != value {
+                    r.vertical_display_enable_end = (r.vertical_display_enable_end & 0x300) | value;
+                    r.events |= EVENT_SIZE;
+                }
+            },
+            0x13 => {
+                if r.offset_register != value {
+                    r.offset_register = value;
+                    r.events |= EVENT_SIZE;
+                    if !r.crtc_mode & 0x3 != 0 {
+                        // the address substitution depends on the virtual width
+                        r.events |= EVENT_REPLOT;
+                    }
+                }
+            },
+            0x14 => {
+                if r.underline_location_register != value {
+                    let previous = r.underline_location_register;
+                    r.underline_location_register = value;
+                    r.events |= EVENT_SIZE;
+                    if (previous ^ value) & 0x40 != 0 {
+                        // doubleword addressing changed
+                        r.events |= EVENT_REPLOT;
+                    }
+                }
+            },
+            0x15 => {
+                if (r.vertical_blank_start & 0xFF) != value {
+                    r.vertical_blank_start = (r.vertical_blank_start & 0x300) | value;
+                    r.events |= EVENT_SIZE;
+                }
+            },
+            0x17 => {
+                if r.crtc_mode != value {
+                    let previous = r.crtc_mode;
+                    r.crtc_mode = value;
+                    r.events |= EVENT_SIZE;
+                    if (previous ^ value) & 0x43 != 0 {
+                        // word/byte addressing or the address substitution changed
+                        r.events |= EVENT_REPLOT;
+                    }
+                }
+            },
+            0x18 => {
+                r.line_compare = (r.line_compare & 0x300) | value;
+                r.events |= EVENT_LAYERS;
+            },
             0xA => {
                 r.cursor_scanline_start = value;
                 r.events |= EVENT_CURSOR_SCANLINE;
@@ -774,7 +917,11 @@ pub unsafe fn vga_port_write(port: i32, size: i32, value: i32) {
         0x3C0 => {
             if r.attribute_controller_index == -1 {
                 r.attribute_controller_index = low & 0x1F;
-                r.palette_source = low & 0x20;
+                if r.palette_source != low & 0x20 {
+                    // a way of blanking the screen
+                    r.palette_source = low & 0x20;
+                    r.events |= EVENT_LAYERS;
+                }
             }
             else {
                 data_write(0, r.attribute_controller_index, low);
