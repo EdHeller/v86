@@ -120,3 +120,86 @@ pub unsafe fn virtio_notify_me_after(used_addr: u32, avail_addr: u32, size: i32,
     let avail_event = read16(avail_addr + 2) + num_skipped & 0xFFFF;
     write16(used_addr + 4 + VIRTQ_USED_ENTRYSIZE * size as u32, avail_event);
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// A chain's buffers read or written in order (VirtQueueBufferChain's get_next_blob / set_next_blob): JavaScript
+// passes the readable or the writable descriptors (address, length) and where its cursor is; the bytes go through
+// a staging buffer here, which JavaScript copies from or fills.
+
+static mut BLOB_DESCS: Vec<i32> = Vec::new();
+static mut BLOB_STAGE: Vec<u8> = Vec::new();
+/// the cursor after virtio_blob: descriptor index, offset in it
+static mut BLOB_CURSOR: [i32; 2] = [0; 2];
+
+/// Room for n descriptors (address, length pairs); returns where JavaScript writes them
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub unsafe fn virtio_blob_descs(n: u32) -> *mut i32 {
+    if BLOB_DESCS.len() < 2 * n as usize {
+        BLOB_DESCS.resize(2 * n as usize, 0);
+    }
+    BLOB_DESCS.as_mut_ptr()
+}
+
+/// The staging buffer, at least len bytes
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub unsafe fn virtio_blob_stage(len: u32) -> *mut u8 {
+    if BLOB_STAGE.len() < len as usize {
+        BLOB_STAGE.resize(len as usize, 0);
+    }
+    BLOB_STAGE.as_mut_ptr()
+}
+
+#[no_mangle]
+pub fn virtio_blob_cursor() -> *mut i32 { &raw mut BLOB_CURSOR as *mut i32 }
+
+/// Moves up to len bytes between the staging buffer and the n descriptors from the cursor (idx, offset): guest memory
+/// into the staging buffer, or (write) the staging buffer into guest memory. Returns the bytes moved, fewer when the
+/// descriptors end; the new cursor is at virtio_blob_cursor. Bytes past the end of memory read as 0 and are not
+/// written.
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub unsafe fn virtio_blob(n: i32, mut idx: i32, mut offset: i32, len: i32, write: bool) -> i32 {
+    use crate::cpu::global_pointers::memory_size;
+    use crate::cpu::memory::mem8;
+    let size = *memory_size;
+    let mut done = 0i32;
+    let mut remaining = len;
+    while remaining > 0 {
+        if idx >= n {
+            dbg_log!("virtio: {} more than the chain's buffers have", if write { "write" } else { "read" });
+            break;
+        }
+        let addr = BLOB_DESCS[2 * idx as usize] as u32;
+        let buf_len = BLOB_DESCS[2 * idx as usize + 1];
+        let at = addr.wrapping_add(offset as u32);
+        let mut length = buf_len.wrapping_sub(offset);
+        if length > remaining {
+            length = remaining;
+            offset += remaining;
+        }
+        else {
+            idx += 1;
+            offset = 0;
+        }
+        let length = length.max(0);
+        // the part inside memory
+        let inside = if at >= size { 0 } else { (size - at).min(length as u32) as usize };
+        let stage = BLOB_STAGE.as_mut_ptr().add(done as usize);
+        if write {
+            if inside > 0 {
+                std::ptr::copy_nonoverlapping(stage, mem8.add(at as usize), inside);
+                crate::jit::jit_dirty_cache(at, at + inside as u32);
+            }
+        }
+        else {
+            std::ptr::copy_nonoverlapping(mem8.add(at as usize), stage, inside);
+            std::ptr::write_bytes(stage.add(inside), 0, length as usize - inside);
+        }
+        done += length;
+        remaining -= length;
+    }
+    BLOB_CURSOR = [idx, offset];
+    done
+}

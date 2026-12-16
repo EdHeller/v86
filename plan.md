@@ -862,3 +862,13 @@ Progress (branch `Vibe-Claude-rust-only`):
   helpers are the core's (vga_addr_to_pixel, vga_addr_shift_count); the unused vga_bytes_per_line and
   scan_line_to_screen_row copies are gone. New tests/x64/smp/14_worker_vga.asm: a worker core writes and reads text
   cells at 0xB8000 and the boot core reads them back (it fails with the handler broken). Suites passed.
+- 2026-12-16 Virtio: a chain's buffers are read and written by the core (src/rust/cpu/virtio.rs virtio_blob):
+  VirtQueueBufferChain's get_next_blob/set_next_blob pass the readable or writable descriptors and the cursor, the
+  core walks them and moves the bytes between guest memory and a staging buffer (dirtying the JIT's pages on writes),
+  JavaScript copies the staging buffer from or into its own. A source that is a view of the module's memory (the 9p
+  reply) is copied first, since the staging buffer can grow the memory. Different from before only where the guest
+  gives buffers past the end of memory: they read as 0 and are not written (JavaScript threw or read short), and
+  addresses at or above 2 GB, which JavaScript's negative int32 offsets got wrong. Checked (scratchpad blobdiff.mjs):
+  the old walk and the core's give the same bytes, counts and cursors over 36000 random reads/writes (300 MB) on
+  random chains; virtio_9p (the same 4 allowed failures), virtio_balloon, virtio_console, the buildroot 9p session
+  identical to the baseline; suites passed (tests/api/state.js once stopped after "async cdrom", the known rare hang after a restore, #7; 8 runs on their own passed).

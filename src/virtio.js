@@ -1228,45 +1228,56 @@ export function VirtQueueBufferChain(virtqueue, head_idx)
 }
 
 /**
+ * Moves length bytes between guest memory and the core's staging buffer through buffers from a cursor (the walk is
+ * the core's, src/rust/cpu/virtio.rs virtio_blob)
+ * @param {Array} buffers
+ * @param {number} idx
+ * @param {number} offset
+ * @param {number} length
+ * @param {Uint8Array} src (when writing)
+ * @return {!Array<number>} the bytes moved, the cursor after them, where the staging buffer is
+ */
+VirtQueueBufferChain.prototype.core_blob = function(buffers, idx, offset, length, src)
+{
+    const cpu = this.cpu;
+    const exports = cpu.wm.exports;
+    const n = buffers.length;
+    if(src && src.buffer === cpu.wasm_memory.buffer)
+    {
+        // (a view of the module's memory, which the staging buffer could grow)
+        src = src.slice();
+    }
+    const descs_at = exports["virtio_blob_descs"](n) >>> 0;
+    const stage_at = exports["virtio_blob_stage"](length) >>> 0;
+    const descs = new Int32Array(cpu.wasm_memory.buffer, descs_at, 2 * n);
+    for(let i = 0; i < n; i++)
+    {
+        descs[2 * i] = buffers[i].addr_low;
+        descs[2 * i + 1] = buffers[i].len;
+    }
+    if(src)
+    {
+        new Uint8Array(cpu.wasm_memory.buffer, stage_at, length).set(src);
+    }
+    const done = exports["virtio_blob"](n, idx, offset, length, !!src);
+    const cursor = new Int32Array(cpu.wasm_memory.buffer, exports["virtio_blob_cursor"]() >>> 0, 2);
+    return [done, cursor[0], cursor[1], stage_at];
+};
+
+/**
  * Reads the next blob of memory represented by the buffer chain into dest_buffer.
  * @param {Uint8Array} dest_buffer
  * @return {number} Number of bytes successfully read.
  */
 VirtQueueBufferChain.prototype.get_next_blob = function(dest_buffer)
 {
-    let dest_offset = 0;
-    let remaining = dest_buffer.length;
-
-    while(remaining)
-    {
-        if(this.read_buffer_idx === this.read_buffers.length)
-        {
-            dbg_log("Device<" + this.virtio.name + "> Read more than device-readable buffers has", LOG_VIRTIO);
-            break;
-        }
-
-        const buf = this.read_buffers[this.read_buffer_idx];
-        const read_address = buf.addr_low + this.read_buffer_offset;
-        let read_length = buf.len - this.read_buffer_offset;
-
-        if(read_length > remaining)
-        {
-            read_length = remaining;
-            this.read_buffer_offset += remaining;
-        }
-        else
-        {
-            this.read_buffer_idx++;
-            this.read_buffer_offset = 0;
-        }
-
-        dest_buffer.set(this.cpu.read_blob(read_address, read_length), dest_offset);
-
-        dest_offset += read_length;
-        remaining -= read_length;
-    }
-
-    return dest_offset;
+    if(!dest_buffer.length) return 0;
+    const [done, idx, offset, stage_at] = this.core_blob(this.read_buffers, this.read_buffer_idx, this.read_buffer_offset,
+        dest_buffer.length, null);
+    this.read_buffer_idx = idx;
+    this.read_buffer_offset = offset;
+    dest_buffer.set(new Uint8Array(this.cpu.wasm_memory.buffer, stage_at, done));
+    return done;
 };
 
 /**
@@ -1276,39 +1287,11 @@ VirtQueueBufferChain.prototype.get_next_blob = function(dest_buffer)
  */
 VirtQueueBufferChain.prototype.set_next_blob = function(src_buffer)
 {
-    let src_offset = 0;
-    let remaining = src_buffer.length;
-
-    while(remaining)
-    {
-        if(this.write_buffer_idx === this.write_buffers.length)
-        {
-            dbg_log("Device<" + this.virtio.name + "> Write more than device-writable capacity", LOG_VIRTIO);
-            break;
-        }
-
-        const buf = this.write_buffers[this.write_buffer_idx];
-        const write_address = buf.addr_low + this.write_buffer_offset;
-        let write_length = buf.len - this.write_buffer_offset;
-
-        if(write_length > remaining)
-        {
-            write_length = remaining;
-            this.write_buffer_offset += remaining;
-        }
-        else
-        {
-            this.write_buffer_idx++;
-            this.write_buffer_offset = 0;
-        }
-
-        const src_end = src_offset + write_length;
-        this.cpu.write_blob(src_buffer.subarray(src_offset, src_end), write_address);
-
-        src_offset += write_length;
-        remaining -= write_length;
-    }
-
-    this.length_written += src_offset;
-    return src_offset;
+    if(!src_buffer.length) return 0;
+    const [done, idx, offset] = this.core_blob(this.write_buffers, this.write_buffer_idx, this.write_buffer_offset,
+        src_buffer.length, src_buffer);
+    this.write_buffer_idx = idx;
+    this.write_buffer_offset = offset;
+    this.length_written += done;
+    return done;
 };
