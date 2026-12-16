@@ -8,7 +8,9 @@
 // block backend (src/block_backend.js, through the plugin's handle): reads a
 // reset cancels, a flush after the writes before it, I/O a snapshot waits
 // for. An IN whose data was not read yet, or a CSW whose writes are not done,
-// NAKs: the controller tries again in a later frame.
+// NAKs: the controller tries again in a later frame. The SCSI commands
+// themselves are the core's (src/rust/cpu/usb_scsi.rs): this hands it the
+// command block and the disk's state, and acts on what it says.
 
 import { USBDevice } from "./usb_device.js";
 import {
@@ -31,86 +33,11 @@ export const SECTOR_SIZE = 512;
 const CHUNK = 64 << 10;
 
 // sense data: [sense key, additional sense code, its qualifier]
-const NO_SENSE = [0, 0, 0], NOT_PRESENT = [2, 0x3A, 0], READ_ERROR = [3, 0x11, 0], WRITE_ERROR = [3, 0x0C, 0],
-    INVALID_OPCODE = [5, 0x20, 0], OUT_OF_RANGE = [5, 0x21, 0], INVALID_FIELD = [5, 0x24, 0], NO_LUN = [5, 0x25, 0],
-    NO_SAVING = [5, 0x39, 0], REMOVAL_PREVENTED = [5, 0x53, 0x02], MEDIUM_CHANGED = [6, 0x28, 0], WRITE_PROTECTED = [7, 0x27, 0];
-
-// SCSI operation codes
-const TEST_UNIT_READY = 0x00, REQUEST_SENSE = 0x03, READ_6 = 0x08, WRITE_6 = 0x0A, INQUIRY = 0x12, MODE_SELECT_6 = 0x15,
-    MODE_SENSE_6 = 0x1A, START_STOP_UNIT = 0x1B, PREVENT_ALLOW = 0x1E, READ_FORMAT_CAPACITIES = 0x23, READ_CAPACITY_10 = 0x25,
-    READ_10 = 0x28, WRITE_10 = 0x2A, VERIFY_10 = 0x2F, SYNCHRONIZE_CACHE_10 = 0x35, MODE_SELECT_10 = 0x55, MODE_SENSE_10 = 0x5A,
-    READ_16 = 0x88, WRITE_16 = 0x8A, VERIFY_16 = 0x8F, SYNCHRONIZE_CACHE_16 = 0x91, SERVICE_ACTION_IN = 0x9E, REPORT_LUNS = 0xA0,
-    READ_12 = 0xA8, WRITE_12 = 0xAA, VERIFY_12 = 0xAF;
-const READ_CAPACITY_16 = 0x10;
+// (the commands' own: src/rust/cpu/usb_scsi.rs)
+const NO_SENSE = [0, 0, 0], READ_ERROR = [3, 0x11, 0], WRITE_ERROR = [3, 0x0C, 0], NO_LUN = [5, 0x25, 0];
 
 // what the data stage carries
 const DATA_IN = 1, DATA_OUT = 2;
-
-// the commands that need the medium
-const NEED_MEDIUM = new Set([READ_6, READ_10, READ_12, READ_16, WRITE_6, WRITE_10, WRITE_12, WRITE_16, VERIFY_10, VERIFY_12,
-    VERIFY_16, READ_CAPACITY_10, SERVICE_ACTION_IN, SYNCHRONIZE_CACHE_10, SYNCHRONIZE_CACHE_16, MODE_SENSE_6, MODE_SENSE_10,
-    TEST_UNIT_READY]);
-
-/**
- * @param {!Uint8Array} bytes
- * @param {number} at
- * @return {number}
- */
-function be32(bytes, at)
-{
-    return (bytes[at] << 24 | bytes[at + 1] << 16 | bytes[at + 2] << 8 | bytes[at + 3]) >>> 0;
-}
-
-/**
- * @param {!Uint8Array} bytes
- * @param {number} at
- * @param {number} value
- */
-function put_be32(bytes, at, value)
-{
-    bytes[at] = value >>> 24;
-    bytes[at + 1] = value >>> 16;
-    bytes[at + 2] = value >>> 8;
-    bytes[at + 3] = value;
-}
-
-/**
- * @param {!Uint8Array} bytes
- * @param {number} at
- * @param {string} text
- */
-function put_ascii(bytes, at, text)
-{
-    for(let i = 0; i < text.length; i++) bytes[at + i] = text.charCodeAt(i);
-}
-
-/**
- * A command's first sector and sector count (READ, WRITE, VERIFY and
- * SYNCHRONIZE CACHE: 6, 10, 12, 16 bytes)
- * @param {!Uint8Array} cb
- * @return {!Array<number>}
- */
-function lba_and_count(cb)
-{
-    switch(cb[0])
-    {
-        case READ_6:
-        case WRITE_6:
-            // (0 sectors means 256)
-            return [(cb[1] & 0x1F) << 16 | cb[2] << 8 | cb[3], cb[4] || 256];
-        case READ_12:
-        case WRITE_12:
-        case VERIFY_12:
-            return [be32(cb, 2), be32(cb, 6)];
-        case READ_16:
-        case WRITE_16:
-        case VERIFY_16:
-        case SYNCHRONIZE_CACHE_16:
-            return [be32(cb, 2) * 0x100000000 + be32(cb, 6), be32(cb, 10)];
-        default:
-            return [be32(cb, 2), cb[7] << 8 | cb[8]];
-    }
-}
 
 /**
  * The serial number from the disk's ID: hexadecimal (USB MSC requires 12
@@ -134,12 +61,15 @@ export function serial_of(id)
  * @extends {USBDevice}
  * @param {!Object} backend the image: the handle's block backend ("read",
  *     "write", "flush", "reset", "byte_length")
- * @param {{id: string, read_only: boolean, core: (Object|undefined)}} options core: the plugin handle's core_storage,
+ * @param {{id: string, read_only: boolean, scsi: !Object, core: (Object|undefined)}} options scsi: the plugin handle's
+ *     core_scsi; core: the plugin handle's core_storage,
  *     where the controller is the core's (the data stage goes there)
  */
 export function MassStorage(backend, options)
 {
     this.backend = backend;
+    /** the core's SCSI commands (the plugin handle's core_scsi) */
+    this.scsi = options.scsi;
     this.core = options.core || null;
     /** the disk's index in the core */
     this.slot = this.core ? this.core["new"]() : -1;
@@ -493,239 +423,68 @@ MassStorage.prototype.fail = function(sense)
     this.status = STATUS_FAILED;
 };
 
-/**
- * Data to the host (at most the command's allocation length)
- * @param {!Uint8Array} bytes
- * @param {number} allocation
- */
-MassStorage.prototype.reply = function(bytes, allocation)
-{
-    bytes = bytes.subarray(0, Math.min(bytes.length, allocation));
-    if(this.begin(DATA_IN, bytes.length)) this.queue_push(bytes);
-};
+// what the core's SCSI command (src/rust/cpu/usb_scsi.rs) leads to
+const ACT_FAIL = 1, ACT_REPLY = 2, ACT_DATA_OUT = 3, ACT_READ = 4, ACT_WRITE = 5, ACT_FLUSH = 6, ACT_EJECT = 7;
 
 /**
- * A SCSI command
+ * A SCSI command: the core's (src/rust/cpu/usb_scsi.rs), with the disk's
+ * state; then what it leads to here
  * @param {!Uint8Array} cb
  */
 MassStorage.prototype.execute = function(cb)
 {
-    const op = cb[0];
-    if(op !== REQUEST_SENSE) this.sense = NO_SENSE;
-    if(this.unit_attention && op !== INQUIRY && op !== REQUEST_SENSE)
+    const input = new Array(26 + this.serial.length).fill(0);
+    for(let i = 0; i < cb.length; i++) input[i] = cb[i];
+    input[16] = cb.length;
+    input[17] = this.sectors;
+    input[18] = +this.medium;
+    input[19] = +this.unit_attention;
+    input[20] = +this.prevent;
+    input[21] = +this.read_only;
+    input[22] = this.sense[0];
+    input[23] = this.sense[1];
+    input[24] = this.sense[2];
+    input[25] = this.serial.length;
+    for(let i = 0; i < this.serial.length; i++) input[26 + i] = this.serial.charCodeAt(i);
+    const result = this.scsi["execute"](input), output = result["output"];
+    this.sense = output.slice(1, 4);
+    this.medium = !!output[4];
+    this.unit_attention = !!output[5];
+    this.prevent = !!output[6];
+    const a = output[7], b = output[8];
+    switch(output[0])
     {
-        this.unit_attention = false;
-        this.fail(MEDIUM_CHANGED);
-        return;
-    }
-    if(!this.medium && NEED_MEDIUM.has(op))
-    {
-        this.fail(NOT_PRESENT);
-        return;
-    }
-    switch(op)
-    {
-        case TEST_UNIT_READY:
-            return;
-        case REQUEST_SENSE:
-        {
-            // (fixed format; the sense is the last command's, and then gone)
-            const sense = new Uint8Array(18);
-            sense[0] = 0x70;
-            sense[2] = this.sense[0];
-            sense[7] = 10;
-            sense[12] = this.sense[1];
-            sense[13] = this.sense[2];
-            this.sense = NO_SENSE;
-            this.reply(sense, cb[4]);
-            return;
-        }
-        case INQUIRY:
-            this.inquiry(cb);
-            return;
-        case MODE_SENSE_6:
-        case MODE_SENSE_10:
-            this.mode_sense(cb);
-            return;
-        case MODE_SELECT_6:
-        case MODE_SELECT_10:
-            // (the parameters are taken and ignored: nothing is changeable)
-            this.begin(DATA_OUT, op === MODE_SELECT_6 ? cb[4] : cb[7] << 8 | cb[8]);
-            return;
-        case START_STOP_UNIT:
-            // LoEj: Start 0 ejects the medium, 1 loads it again
-            if(cb[4] & 2)
+        case ACT_FAIL:
+            this.status = STATUS_FAILED;
+            break;
+        case ACT_REPLY:
+            if(this.begin(DATA_IN, result["reply"].length)) this.queue_push(result["reply"]);
+            break;
+        case ACT_DATA_OUT:
+            this.begin(DATA_OUT, a);
+            break;
+        case ACT_READ:
+            if(this.begin(DATA_IN, b * SECTOR_SIZE))
             {
-                if(!(cb[4] & 1))
-                {
-                    if(this.prevent) { this.fail(REMOVAL_PREVENTED); return; }
-                    if(this.medium)
-                    {
-                        this.medium = false;
-                        if(this.on_eject) this.on_eject();
-                    }
-                }
-                else if(!this.medium)
-                {
-                    this.medium = true;
-                    this.unit_attention = true;
-                }
-            }
-            return;
-        case PREVENT_ALLOW:
-            this.prevent = (cb[4] & 3) !== 0;
-            return;
-        case READ_FORMAT_CAPACITIES:
-        {
-            const list = new Uint8Array(12);
-            list[3] = 8;
-            put_be32(list, 4, this.medium ? Math.min(this.sectors, 0xFFFFFFFF) : 0xFFFFFFFF);
-            // (2: formatted media, 3: no media)
-            list[8] = this.medium ? 2 : 3;
-            list[10] = SECTOR_SIZE >> 8;
-            list[11] = SECTOR_SIZE & 0xFF;
-            this.reply(list, cb[7] << 8 | cb[8]);
-            return;
-        }
-        case READ_CAPACITY_10:
-        {
-            const capacity = new Uint8Array(8);
-            // (a disk too large for it says so: READ CAPACITY(16) then)
-            put_be32(capacity, 0, Math.min(this.sectors - 1, 0xFFFFFFFF));
-            put_be32(capacity, 4, SECTOR_SIZE);
-            this.reply(capacity, 8);
-            return;
-        }
-        case SERVICE_ACTION_IN:
-        {
-            if((cb[1] & 0x1F) !== READ_CAPACITY_16) { this.fail(INVALID_OPCODE); return; }
-            const capacity = new Uint8Array(32);
-            const last = this.sectors - 1;
-            put_be32(capacity, 0, Math.floor(last / 0x100000000));
-            put_be32(capacity, 4, last % 0x100000000);
-            put_be32(capacity, 8, SECTOR_SIZE);
-            this.reply(capacity, be32(cb, 10));
-            return;
-        }
-        case READ_6:
-        case READ_10:
-        case READ_12:
-        case READ_16:
-        {
-            const range = lba_and_count(cb), lba = range[0], count = range[1];
-            if(lba + count > this.sectors) { this.fail(OUT_OF_RANGE); return; }
-            if(this.begin(DATA_IN, count * SECTOR_SIZE))
-            {
-                this.read_at = lba * SECTOR_SIZE;
-                this.read_left = count * SECTOR_SIZE;
+                this.read_at = a * SECTOR_SIZE;
+                this.read_left = b * SECTOR_SIZE;
                 this.read_ahead();
             }
-            return;
-        }
-        case WRITE_6:
-        case WRITE_10:
-        case WRITE_12:
-        case WRITE_16:
-        {
-            const range = lba_and_count(cb), lba = range[0], count = range[1];
-            if(this.read_only) { this.fail(WRITE_PROTECTED); return; }
-            if(lba + count > this.sectors) { this.fail(OUT_OF_RANGE); return; }
-            if(this.begin(DATA_OUT, count * SECTOR_SIZE))
+            break;
+        case ACT_WRITE:
+            if(this.begin(DATA_OUT, b * SECTOR_SIZE))
             {
-                this.write_at = lba * SECTOR_SIZE;
-                this.chunk = new Uint8Array(Math.min(CHUNK, count * SECTOR_SIZE));
+                this.write_at = a * SECTOR_SIZE;
+                this.chunk = new Uint8Array(Math.min(CHUNK, b * SECTOR_SIZE));
             }
-            return;
-        }
-        case VERIFY_10:
-        case VERIFY_12:
-        case VERIFY_16:
-        {
-            const range = lba_and_count(cb), lba = range[0], count = range[1];
-            if(lba + count > this.sectors) { this.fail(OUT_OF_RANGE); return; }
-            // (BYTCHK: the host's data, taken and not compared)
-            if(cb[1] & 2) this.begin(DATA_OUT, count * SECTOR_SIZE);
-            return;
-        }
-        case SYNCHRONIZE_CACHE_10:
-        case SYNCHRONIZE_CACHE_16:
+            break;
+        case ACT_FLUSH:
             this.flush();
-            return;
-        case REPORT_LUNS:
-        {
-            const luns = new Uint8Array(16);
-            luns[3] = 8;
-            this.reply(luns, be32(cb, 6));
-            return;
-        }
+            break;
+        case ACT_EJECT:
+            if(this.on_eject) this.on_eject();
+            break;
     }
-    this.fail(INVALID_OPCODE);
-};
-
-/** @param {!Uint8Array} cb */
-MassStorage.prototype.inquiry = function(cb)
-{
-    const allocation = cb[3] << 8 | cb[4];
-    if(cb[1] & 1)
-    {
-        // vital product data: the pages there are, the serial number
-        if(cb[2] === 0x00)
-        {
-            this.reply(Uint8Array.of(0, 0x00, 0, 2, 0x00, 0x80), allocation);
-        }
-        else if(cb[2] === 0x80)
-        {
-            const page = new Uint8Array(4 + this.serial.length);
-            page[1] = 0x80;
-            page[3] = this.serial.length;
-            put_ascii(page, 4, this.serial);
-            this.reply(page, allocation);
-        }
-        else
-        {
-            this.fail(INVALID_FIELD);
-        }
-        return;
-    }
-    if(cb[2]) { this.fail(INVALID_FIELD); return; }
-    const data = new Uint8Array(36);
-    // a direct access block device, removable; SPC-3; response data format 2
-    data[1] = 0x80;
-    data[2] = 0x05;
-    data[3] = 0x02;
-    data[4] = data.length - 5;
-    put_ascii(data, 8, "v86     ");
-    put_ascii(data, 16, "USB Disk        ");
-    put_ascii(data, 32, "1.0 ");
-    this.reply(data, allocation);
-};
-
-/** @param {!Uint8Array} cb */
-MassStorage.prototype.mode_sense = function(cb)
-{
-    const ten = cb[0] === MODE_SENSE_10;
-    const control = cb[2] >> 6, code = cb[2] & 0x3F;
-    if(control === 3) { this.fail(NO_SAVING); return; }
-    // the caching page (write cache enabled: SYNCHRONIZE CACHE flushes the
-    // writes before it), informational exceptions control; nothing changeable
-    const caching = [0x08, 0x12, control === 1 ? 0 : 0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    const exceptions = [0x1C, 0x0A, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    const pages = code === 0x08 ? caching : code === 0x1C ? exceptions : code === 0x3F ? caching.concat(exceptions) : null;
-    if(!pages) { this.fail(INVALID_FIELD); return; }
-    // (no block descriptors; the write protect bit)
-    const protect = this.read_only ? 0x80 : 0;
-    const header = ten ? [0, 0, 0, protect, 0, 0, 0, 0] : [0, 0, protect, 0];
-    const data = Uint8Array.from(header.concat(pages));
-    if(ten)
-    {
-        data[0] = data.length - 2 >> 8;
-        data[1] = data.length - 2 & 0xFF;
-    }
-    else
-    {
-        data[0] = data.length - 1;
-    }
-    this.reply(data, ten ? cb[7] << 8 | cb[8] : cb[4]);
 };
 
 /** Read the next piece of the image while there is room for it */

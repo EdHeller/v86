@@ -400,6 +400,12 @@ DeviceMachine.prototype.core_storage = function()
     return this.handle["core_storage"] || null;
 };
 
+/** @return {!Object} the USB disks' SCSI commands in the core (src/device_plugin.js) */
+DeviceMachine.prototype.core_scsi = function()
+{
+    return this.handle["core_scsi"];
+};
+
 /** @return {Object} the core's USB tablet, or null (src/device_plugin.js) */
 DeviceMachine.prototype.core_tablet = function()
 {

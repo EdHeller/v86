@@ -898,3 +898,14 @@ Progress (branch `Vibe-Claude-rust-only`):
   no function 0 beside it, so Linux never scanned it and uhci_hcd found nothing (the failure noted in the entry
   above). Checked: tests/usb.mjs with UHCI on Q35 and i440FX (tablet input, the disk read), a save/restore round trip
   on both, suites passed.
+- 2026-12-16 USB disks' SCSI commands: the core's (src/rust/cpu/usb_scsi.rs: TEST UNIT READY, REQUEST SENSE,
+  INQUIRY with its VPD pages, MODE SENSE/SELECT, START STOP UNIT, PREVENT ALLOW, READ FORMAT CAPACITIES, READ
+  CAPACITY 10/16, READ/WRITE/VERIFY 6/10/12/16, SYNCHRONIZE CACHE, REPORT LUNS), through the plugin handle's
+  core_scsi; mass_storage.js keeps the Bulk-Only transport, the block backend and the snapshot format, and acts on
+  the core's verdict (fail, reply, data stage, read, write, flush, eject). A command block shorter than its command
+  now reads its missing bytes as 0 (it read undefined before: e.g. a 2-byte MODE SELECT(6) was a phase error).
+  Checked (scratchpad scsidiff.mjs): the old and new mass_storage.js on 4 seeds x 30000 random CBWs (all the
+  opcodes, sizes 0 to 2^45, read-only, eject/load, prevent) end in the same state, data and backend calls, apart
+  from the short command blocks; tests/usb.mjs on UHCI and xHCI, i440FX and Q35, a write read back with O_DIRECT,
+  a save/restore round trip; suites passed. (build/v64.wasm, the release core the source tree loads, had been
+  stale since 18:48: no Rust changed in the steps between.)

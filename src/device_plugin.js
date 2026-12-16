@@ -155,6 +155,18 @@ export function device_handle(cpu, owner)
             },
             "after_slice": hook => cpu.slice_hooks.push(hook),
         },
+        // the USB disks' SCSI commands in the core (src/rust/cpu/usb_scsi.rs): the command block and the disk's
+        // state in; what it leads to, the data to the host
+        "core_scsi": {
+            "execute": input => {
+                const exports = cpu.wm.exports;
+                new Float64Array(cpu.wasm_memory.buffer, exports["usb_scsi_input"]() >>> 0, input.length).set(input);
+                exports["usb_scsi_execute"]();
+                const output = Array.from(new Float64Array(cpu.wasm_memory.buffer, exports["usb_scsi_output"]() >>> 0, 9));
+                const reply = output[0] === 2 ? new Uint8Array(cpu.wasm_memory.buffer, exports["usb_scsi_reply"]() >>> 0, output[7]).slice() : null;
+                return { "output": output, "reply": reply };
+            },
+        },
         // the USB disks' data stages in the core (src/rust/cpu/usb_storage.rs)
         "core_storage": {
             "new": () => cpu.wm.exports["storage_new"](),
