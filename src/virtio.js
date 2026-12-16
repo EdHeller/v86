@@ -70,11 +70,13 @@ const VIRTQ_USED_F_NO_NOTIFY = 1;
 // Closure Compiler Types.
 
 /**
+ * The fields of a capability: their sizes, and for the device-specific configuration how to read and write them (the
+ * core's transport answers the others: src/rust/cpu/virtio_pci.rs)
  * @typedef {!Array<{
  *     bytes: number,
- *     name: string,
- *     read: function():number,
- *     write: function(number)
+ *     name: (string|undefined),
+ *     read: (undefined|function():number),
+ *     write: (undefined|function(number))
  * }>}
  */
 var VirtIO_CapabilityStruct;
@@ -164,8 +166,6 @@ var VirtIO_Options;
  */
 export function VirtIO(cpu, options)
 {
-    const io = cpu.io;
-
     /** @const @type {CPU} */
     this.cpu = cpu;
     this.on_reset = options.on_reset;
@@ -326,9 +326,7 @@ export function VirtIO(cpu, options)
     this.pci_rom_size = options.rom_size || 0;
     this.pci_rom_address = options.rom_address || 0;
 
-    /** the capabilities' memory BAR, when they are in one: its fields by offset, where it is decoded */
-    this.mmio_fields = [];
-    this.mmio_index = null;
+    /** the capabilities' memory BAR, when they are in one: where it is decoded (by the core), its size */
     this.mmio_base = 0;
     this.mmio_size = 0;
     if(options.capability_bar !== undefined)
@@ -344,31 +342,26 @@ export function VirtIO(cpu, options)
     }
     this.init_capabilities(capabilities, options.shared_memory || []);
 
-    /** the core's transport (src/rust/cpu/virtio_pci.rs): its index there, or -1 */
+    /** the core's transport (src/rust/cpu/virtio_pci.rs): its index there */
     this.core = -1;
-    this.core_devcfg_offset = 0;
     /** @type {Object} the device whose model is the core's (it answers the core's requests for its backend) */
     this.model = null;
-    const exports = cpu.wm && cpu.wm.exports;
-    if(exports && exports["virtio_pci_new"])
+    const exports = cpu.wm.exports;
+    const index = exports["virtio_pci_new"]();
+    if(index < 0) throw new Error("VirtIO device<" + this.name + ">: the core's transport has no room for it");
+    this.use_core(index, options);
+    if(options.capability_bar !== undefined)
     {
-        const index = exports["virtio_pci_new"]();
-        if(index >= 0) this.use_core(index, options);
-        if(index >= 0 && options.capability_bar !== undefined)
-        {
-            // (the core decodes the capabilities' BAR where move_mmio says it is)
-            const offset = type => { const cap = capabilities.find(c => c.type === type); return cap ? cap.offset : -1; };
-            /** the device-specific configuration's offset in the BAR (core_config) */
-            this.core_devcfg_offset = offset(VIRTIO_PCI_CAP_DEVICE_CFG);
-            exports["virtio_pci_use_mmio"](index, options.capability_bar, this.mmio_size,
-                offset(VIRTIO_PCI_CAP_COMMON_CFG), offset(VIRTIO_PCI_CAP_NOTIFY_CFG),
-                offset(VIRTIO_PCI_CAP_ISR_CFG), offset(VIRTIO_PCI_CAP_DEVICE_CFG));
-        }
+        // (the core decodes the capabilities' BAR where move_mmio says it is)
+        const offset = type => { const cap = capabilities.find(c => c.type === type); return cap ? cap.offset : -1; };
+        exports["virtio_pci_use_mmio"](index, options.capability_bar, this.mmio_size,
+            offset(VIRTIO_PCI_CAP_COMMON_CFG), offset(VIRTIO_PCI_CAP_NOTIFY_CFG),
+            offset(VIRTIO_PCI_CAP_ISR_CFG), offset(VIRTIO_PCI_CAP_DEVICE_CFG));
     }
 
     cpu.devices.pci.register_device(this);
     this.reset();
-    if(this.core >= 0) exports["virtio_pci_activate"](this.core);
+    exports["virtio_pci_activate"](this.core);
 }
 
 // the core's fields of a device (src/rust/cpu/virtio_pci.rs)
@@ -394,7 +387,7 @@ VirtIO.prototype.use_core = function(index, options)
     let offset = 0;
     for(const field of (options.device_specific ? options.device_specific.struct : []))
     {
-        this.core_devcfg.push({ offset, bytes: field.bytes, read: field.read, write: field.write });
+        this.core_devcfg.push({ offset, bytes: field.bytes, read: field.read, write: field.write, pending: 0 });
         offset += field.bytes;
     }
 
@@ -468,10 +461,31 @@ VirtIO.prototype.core_config = function(offset, size, write, value)
 {
     if(size & 0x100)
     {
-        // (in the capabilities' memory BAR: as its range did, byte by byte)
-        const addr = this.mmio_base + this.core_devcfg_offset + offset | 0;
-        if(write) (size & 0xFF) === 8 ? this.mmio_write8(addr, value) : this.mmio_write32(addr, value);
-        else return (size & 0xFF) === 8 ? this.mmio_read8(addr) : this.mmio_read32(addr);
+        // (in the capabilities' memory BAR: as its range did, byte by byte; a wider field takes effect with its last
+        // byte, 16-bit writes arriving a byte at a time)
+        const field_at = at => this.core_devcfg.find(f => at >= f.offset && at < f.offset + f.bytes);
+        const read8 = at => { const f = field_at(at); return f ? f.read() >>> 8 * (at - f.offset) & 0xFF : 0; };
+        const write8 = (at, byte) =>
+        {
+            const f = field_at(at);
+            if(!f) return;
+            const k = at - f.offset;
+            f.pending = (k ? f.pending & (1 << 8 * k) - 1 : 0) | byte << 8 * k;
+            if(k === f.bytes - 1) f.write(f.bytes === 4 ? f.pending | 0 : f.pending);
+        };
+        const field = field_at(offset);
+        const whole = field && field.bytes === 4 && field.offset === offset;
+        if((size & 0xFF) === 8)
+        {
+            if(!write) return read8(offset);
+            write8(offset, value & 0xFF);
+        }
+        else if(!write)
+        {
+            return whole ? field.read() | 0 : read8(offset) | read8(offset + 1) << 8 | read8(offset + 2) << 16 | read8(offset + 3) << 24;
+        }
+        else if(whole) field.write(value);
+        else for(let i = 0; i < 4; i++) write8(offset + i, value >>> 8 * i & 0xFF);
         return 0;
     }
     const field = this.core_devcfg.find(f => offset >= f.offset && offset < f.offset + f.bytes);
@@ -499,278 +513,10 @@ VirtIO.prototype.create_common_capability = function(options)
         use_mmio: false,
         offset: 0,
         extra: new Uint8Array(0),
-        struct:
-        [
-            {
-                bytes: 4,
-                name: "device_feature_select",
-                read: () => this.device_feature_select,
-                write: data =>
-                {
-                    this.device_feature_select = data;
-                },
-            },
-            {
-                bytes: 4,
-                name: "device_feature",
-                read: () => this.device_feature[this.device_feature_select] || 0,
-                write: data => { /* read only */ },
-            },
-            {
-                bytes: 4,
-                name: "driver_feature_select",
-                read: () => this.driver_feature_select,
-                write: data =>
-                {
-                    this.driver_feature_select = data;
-                },
-            },
-            {
-                bytes: 4,
-                name: "driver_feature",
-                read: () => this.driver_feature[this.driver_feature_select] || 0,
-                write: data =>
-                {
-                    const supported_feature = this.device_feature[this.driver_feature_select];
-
-                    if(this.driver_feature_select < this.driver_feature.length)
-                    {
-                        // Note: only set subset of device_features is set.
-                        // Required in our implementation for is_feature_negotiated().
-                        this.driver_feature[this.driver_feature_select] = data & supported_feature;
-                    }
-
-                    // Check that driver features is an inclusive subset of device features.
-                    const invalid_bits = data & ~supported_feature;
-                    this.features_ok = this.features_ok && !invalid_bits;
-                },
-            },
-            {
-                bytes: 2,
-                name: "msix_config",
-                read: () =>
-                {
-                    dbg_log("No msi-x capability supported.", LOG_VIRTIO);
-                    return 0xFFFF;
-                },
-                write: data =>
-                {
-                    dbg_log("No msi-x capability supported.", LOG_VIRTIO);
-                },
-            },
-            {
-                bytes: 2,
-                name: "num_queues",
-                read: () => this.queues.length,
-                write: data => { /* read only */ },
-            },
-            {
-                bytes: 1,
-                name: "device_status",
-                read: () => this.device_status,
-                write: data =>
-                {
-                    if(data === 0)
-                    {
-                        dbg_log("Reset device<" + this.name + ">", LOG_VIRTIO);
-                        this.reset();
-                    }
-                    else if(data & VIRTIO_STATUS_FAILED)
-                    {
-                        dbg_log("Warning: Device<" + this.name + "> status failed", LOG_VIRTIO);
-                    }
-                    else
-                    {
-                        dbg_log("Device<" + this.name +"> status: " +
-                                ((data & VIRTIO_STATUS_ACKNOWLEDGE) ? "ACKNOWLEDGE " : "") +
-                                ((data & VIRTIO_STATUS_DRIVER) ? "DRIVER " : "") +
-                                ((data & VIRTIO_STATUS_DRIVER_OK) ? "DRIVER_OK" : "") +
-                                ((data & VIRTIO_STATUS_FEATURES_OK) ? "FEATURES_OK " : "") +
-                                ((data & VIRTIO_STATUS_DEVICE_NEEDS_RESET) ? "DEVICE_NEEDS_RESET" : ""),
-                                LOG_VIRTIO);
-                    }
-
-                    if((data & ~this.device_status & VIRTIO_STATUS_DRIVER_OK) &&
-                        (this.device_status & VIRTIO_STATUS_DEVICE_NEEDS_RESET))
-                    {
-                        // We couldn't notify NEEDS_RESET earlier because DRIVER_OK was not set.
-                        // Now it has been set, notify now.
-                        this.notify_config_changes();
-                    }
-
-                    // Don't set FEATURES_OK if our device doesn't support requested features.
-                    if(!this.features_ok)
-                    {
-                        if(DEBUG && (data & VIRTIO_STATUS_FEATURES_OK))
-                        {
-                            dbg_log("Removing FEATURES_OK", LOG_VIRTIO);
-                        }
-                        data &= ~VIRTIO_STATUS_FEATURES_OK;
-                    }
-
-                    this.device_status = data;
-
-                    if(data & ~this.device_status & VIRTIO_STATUS_DRIVER_OK)
-                    {
-                        options.on_driver_ok();
-                    }
-                },
-            },
-            {
-                bytes: 1,
-                name: "config_generation",
-                read: () => this.config_generation,
-                write: data => { /* read only */ },
-            },
-            {
-                bytes: 2,
-                name: "queue_select",
-                read: () => this.queue_select,
-                write: data =>
-                {
-                    this.queue_select = data;
-
-                    if(this.queue_select < this.queues.length)
-                    {
-                        this.queue_selected = this.queues[this.queue_select];
-                    }
-                    else
-                    {
-                        // Allow queue_select >= num_queues.
-                        this.queue_selected = null;
-                        // Drivers can then detect that the queue is not available
-                        // using the below fields.
-                    }
-                },
-            },
-            {
-                bytes: 2,
-                name: "queue_size",
-                read: () => this.queue_selected ? this.queue_selected.size : 0,
-                write: data =>
-                {
-                    if(!this.queue_selected)
-                    {
-                        return;
-                    }
-                    if(data & data - 1)
-                    {
-                        dbg_log("Warning: dev<" + this.name +"> " +
-                                "Given queue size was not a power of 2. " +
-                                "Rounding up to next power of 2.", LOG_VIRTIO);
-                        data = 1 << (int_log2(data - 1) + 1);
-                    }
-                    if(data > this.queue_selected.size_supported)
-                    {
-                        dbg_log("Warning: dev<" + this.name +"> " +
-                                "Trying to set queue size greater than supported. " +
-                                "Clamping to supported size.", LOG_VIRTIO);
-                        data = this.queue_selected.size_supported;
-                    }
-                    this.queue_selected.set_size(data);
-                },
-            },
-            {
-                bytes: 2,
-                name: "queue_msix_vector",
-                read: () =>
-                {
-                    dbg_log("No msi-x capability supported.", LOG_VIRTIO);
-                    return 0xFFFF;
-                },
-                write: data =>
-                {
-                    dbg_log("No msi-x capability supported.", LOG_VIRTIO);
-                },
-            },
-            {
-                bytes: 2,
-                name: "queue_enable",
-                read: () => this.queue_selected ? this.queue_selected.enabled | 0 : 0,
-                write: data =>
-                {
-                    if(!this.queue_selected)
-                    {
-                        return;
-                    }
-                    if(data === 1)
-                    {
-                        if(this.queue_selected.is_configured())
-                        {
-                            this.queue_selected.enable();
-                        }
-                        else
-                        {
-                            dbg_log("Driver bug: tried enabling unconfigured queue", LOG_VIRTIO);
-                        }
-                    }
-                    else if(data === 0)
-                    {
-                        dbg_log("Driver bug: tried writing 0 to queue_enable", LOG_VIRTIO);
-                    }
-                },
-            },
-            {
-                bytes: 2,
-                name: "queue_notify_off",
-                read: () => this.queue_selected ? this.queue_selected.notify_offset : 0,
-                write: data => { /* read only */ },
-            },
-            {
-                bytes: 4,
-                name: "queue_desc (low dword)",
-                read: () => this.queue_selected ? this.queue_selected.desc_addr : 0,
-                write: data =>
-                {
-                    if(this.queue_selected) this.queue_selected.desc_addr = data;
-                },
-            },
-            {
-                bytes: 4,
-                name: "queue_desc (high dword)",
-                read: () => 0,
-                write: data =>
-                {
-                    if(data !== 0) dbg_log("Warning: High dword of 64 bit queue_desc ignored:" + data, LOG_VIRTIO);
-                },
-            },
-            {
-                bytes: 4,
-                name: "queue_avail (low dword)",
-                read: () => this.queue_selected ? this.queue_selected.avail_addr : 0,
-                write: data =>
-                {
-                    if(this.queue_selected) this.queue_selected.avail_addr = data;
-                },
-            },
-            {
-                bytes: 4,
-                name: "queue_avail (high dword)",
-                read: () => 0,
-                write: data =>
-                {
-                    if(data !== 0) dbg_log("Warning: High dword of 64 bit queue_avail ignored:" + data, LOG_VIRTIO);
-                },
-            },
-            {
-                bytes: 4,
-                name: "queue_used (low dword)",
-                read: () => this.queue_selected ? this.queue_selected.used_addr : 0,
-                write: data =>
-                {
-                    if(this.queue_selected) this.queue_selected.used_addr = data;
-                },
-            },
-            {
-                bytes: 4,
-                name: "queue_used (high dword)",
-                read: () => 0,
-                write: data =>
-                {
-                    if(data !== 0) dbg_log("Warning: High dword of 64 bit queue_used ignored:" + data, LOG_VIRTIO);
-                },
-            },
-        ],
+        // (device_feature_select, device_feature, driver_feature_select, driver_feature, msix_config, num_queues,
+        // device_status, config_generation, queue_select, queue_size, queue_msix_vector, queue_enable,
+        // queue_notify_off, queue_desc low and high, queue_avail low and high, queue_used low and high)
+        struct: [4, 4, 4, 4, 2, 2, 1, 1, 2, 2, 2, 2, 2, 4, 4, 4, 4, 4, 4].map(bytes => ({ bytes })),
     };
 };
 
@@ -796,15 +542,9 @@ VirtIO.prototype.create_notification_capability = function(options)
         notify_off_multiplier = 2;
     }
 
-    for(const [i, handler] of options.handlers.entries())
+    for(let i = 0; i < options.handlers.length; i++)
     {
-        notify_struct.push(
-        {
-            bytes: 2,
-            name: "notify" + i,
-            read: () => 0xFFFF,
-            write: handler || (data => {}),
-        });
+        notify_struct.push({ bytes: 2 });
     }
 
     return {
@@ -837,20 +577,7 @@ VirtIO.prototype.create_isr_capability = function(options)
         use_mmio: false,
         offset: 0,
         extra: new Uint8Array(0),
-        struct:
-        [
-            {
-                bytes: 1,
-                name: "isr_status",
-                read: () =>
-                {
-                    const isr_status = this.isr_status;
-                    this.lower_irq();
-                    return isr_status;
-                },
-                write: data => { /* read only */ },
-            },
-        ],
+        struct: [{ bytes: 1 }],
     };
 };
 
@@ -957,105 +684,7 @@ VirtIO.prototype.init_capabilities = function(capabilities, shared_memory = [])
         this.pci_space[bar_offset + 2] = (cap.port >>> 16) & 0xFF;
         this.pci_space[bar_offset + 3] = (cap.port >>> 24) & 0xFF;
 
-        let port = cap.port + cap.offset;
-
-        for(const field of cap.struct)
-        {
-            let read = field.read;
-            let write = field.write;
-
-            if(DEBUG)
-            {
-                read = () =>
-                {
-                    const val = field.read();
-
-                    dbg_log("Device<" + this.name + "> " +
-                            "cap[" + cap.type + "] " +
-                            "read[" + field.name + "] " +
-                            "=> " + h(val, field.bytes * 8),
-                        LOG_VIRTIO);
-
-                    return val;
-                };
-                write = data =>
-                {
-                    dbg_log("Device<" + this.name + "> " +
-                            "cap[" + cap.type + "] " +
-                            "write[" + field.name + "] " +
-                            "<= " + h(data, field.bytes * 8),
-                        LOG_VIRTIO);
-
-                    field.write(data);
-                };
-            }
-
-            if(cap.use_mmio)
-            {
-                // (port is the offset in the BAR: move_mmio maps it)
-                this.mmio_fields.push({ offset: port, bytes: field.bytes, read, write, pending: 0 });
-            }
-            else
-            {
-                // DSL (2.4 kernel) does these reads
-                const shim_read8_on_16 = function(addr)
-                {
-                    dbg_log("Warning: 8-bit read from 16-bit virtio port", LOG_VIRTIO);
-                    return read(addr & ~1) >> ((addr & 1) << 3) & 0xFF;
-                };
-                const shim_read16_on_32 = function(addr)
-                {
-                    dbg_log("Warning: 16-bit read from 32-bit virtio port", LOG_VIRTIO);
-                    return read(addr & ~3) >> ((addr & 2) << 3) & 0xFFFF;
-                };
-                const shim_read8_on_32 = function(addr)
-                {
-                    dbg_log("Warning: 8-bit read from 32-bit virtio port", LOG_VIRTIO);
-                    return read(addr & ~3) >> ((addr & 3) << 3) & 0xFF;
-                };
-
-                // archhurd does these reads
-                const shim_read32_on_16 = function(addr)
-                {
-                    dbg_log("Warning: 32-bit read from 16-bit virtio port", LOG_VIRTIO);
-                    return read(addr);
-                };
-
-                switch(field.bytes)
-                {
-                    case 4:
-                        this.cpu.io.register_read(port, this, shim_read8_on_32, shim_read16_on_32, read);
-                        this.cpu.io.register_read(port + 1, this, shim_read8_on_32);
-                        this.cpu.io.register_read(port + 2, this, shim_read8_on_32, shim_read16_on_32);
-                        this.cpu.io.register_read(port + 3, this, shim_read8_on_32);
-                        this.cpu.io.register_write(port, this, undefined, undefined, write);
-                        break;
-                    case 2:
-                        this.cpu.io.register_read(port, this, shim_read8_on_16, read, shim_read32_on_16);
-                        this.cpu.io.register_read(port + 1, this, shim_read8_on_16);
-                        this.cpu.io.register_write(port, this, undefined, write);
-                        break;
-                    case 1:
-                        this.cpu.io.register_read(port, this, read);
-                        this.cpu.io.register_write(port, this, write);
-                        break;
-                    default:
-                        dbg_assert(false,
-                            "VirtIO device <" + this.name + "> invalid capability field width of " +
-                            field.bytes + " bytes");
-                        break;
-                }
-            }
-
-            port += field.bytes;
-        }
-    }
-
-    if(this.mmio_fields.length)
-    {
-        const end = Math.max(...this.mmio_fields.map(field => field.offset + field.bytes));
-        this.mmio_index = new Int16Array(end).fill(-1);
-        this.mmio_fields.forEach((field, i) => this.mmio_index.fill(i, field.offset, field.offset + field.bytes));
+        // (the fields are the core's transport's: src/rust/cpu/virtio_pci.rs)
     }
 
     // Shared memory regions: struct virtio_pci_cap64, the id in the byte
@@ -1134,63 +763,8 @@ VirtIO.prototype.init_capabilities = function(capabilities, shared_memory = [])
  */
 VirtIO.prototype.move_mmio = function(base)
 {
-    if(base === this.mmio_base) return;
-    if(this.core >= 0)
-    {
-        this.mmio_base = base;
-        this.cpu.wm.exports["virtio_pci_set_mmio"](this.core, base);
-        return;
-    }
-    if(this.mmio_base) this.cpu.io.mmap_unregister(this.mmio_base, this.mmio_size);
     this.mmio_base = base;
-    if(base)
-    {
-        this.cpu.io.mmap_register(base, this.mmio_size,
-            addr => this.mmio_read8(addr), (addr, value) => this.mmio_write8(addr, value),
-            addr => this.mmio_read32(addr), (addr, value) => this.mmio_write32(addr, value));
-    }
-};
-
-VirtIO.prototype.mmio_field = function(addr)
-{
-    // (addresses above 2 GiB arrive as negative int32s)
-    const offset = addr - this.mmio_base >>> 0;
-    const i = offset < this.mmio_index.length ? this.mmio_index[offset] : -1;
-    return i >= 0 ? this.mmio_fields[i] : null;
-};
-
-VirtIO.prototype.mmio_read8 = function(addr)
-{
-    const field = this.mmio_field(addr);
-    return field ? field.read() >>> 8 * ((addr - this.mmio_base >>> 0) - field.offset) & 0xFF : 0;
-};
-
-/** A byte of a field: a wider field takes effect with its last byte (16-bit writes arrive a byte at a time) */
-VirtIO.prototype.mmio_write8 = function(addr, value)
-{
-    const field = this.mmio_field(addr);
-    if(!field) return;
-    const at = (addr - this.mmio_base >>> 0) - field.offset;
-    field.pending = (at ? field.pending & (1 << 8 * at) - 1 : 0) | value << 8 * at;
-    if(at === field.bytes - 1) field.write(field.bytes === 4 ? field.pending | 0 : field.pending);
-};
-
-VirtIO.prototype.mmio_read32 = function(addr)
-{
-    const field = this.mmio_field(addr);
-    if(field && field.bytes === 4 && (addr - this.mmio_base >>> 0) === field.offset) return field.read() | 0;
-    return this.mmio_read8(addr) | this.mmio_read8(addr + 1) << 8 | this.mmio_read8(addr + 2) << 16 | this.mmio_read8(addr + 3) << 24;
-};
-
-VirtIO.prototype.mmio_write32 = function(addr, value)
-{
-    const field = this.mmio_field(addr);
-    if(field && field.bytes === 4 && (addr - this.mmio_base >>> 0) === field.offset)
-    {
-        field.write(value);
-        return;
-    }
-    for(let i = 0; i < 4; i++) this.mmio_write8(addr + i, value >>> 8 * i & 0xFF);
+    this.cpu.wm.exports["virtio_pci_set_mmio"](this.core, base);
 };
 
 VirtIO.prototype.get_state = function()
@@ -1314,25 +888,13 @@ VirtIO.prototype.needs_reset = function()
 VirtIO.prototype.raise_irq = function(type)
 {
     dbg_log("Raise irq " + h(type), LOG_VIRTIO);
-    if(this.core >= 0)
-    {
-        this.cpu.wm.exports["virtio_pci_raise_irq"](this.core, type);
-        return;
-    }
-    this.isr_status |= type;
-    this.pci.raise_irq(this.pci_id);
+    this.cpu.wm.exports["virtio_pci_raise_irq"](this.core, type);
 };
 
 VirtIO.prototype.lower_irq = function()
 {
     dbg_log("Lower irq ", LOG_VIRTIO);
-    if(this.core >= 0)
-    {
-        this.cpu.wm.exports["virtio_pci_lower_irq"](this.core);
-        return;
-    }
-    this.isr_status = 0;
-    this.pci.lower_irq(this.pci_id);
+    this.cpu.wm.exports["virtio_pci_lower_irq"](this.core);
 };
 
 /**

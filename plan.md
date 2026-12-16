@@ -772,3 +772,10 @@ Progress (branch `Vibe-Claude-rust-only`):
   all four capabilities in one BAR, byte by byte as virtio.js's range did; memory.rs asks it before JavaScript). The
   device-specific configuration still goes to virtio.js (core_config, size | 0x100). Checked: tests/virtio_gpu.mjs ok
   on x86_64 and x86, only the two device-config reads reach JavaScript; tests/q35.mjs ok; suites passed.
+- 2026-12-16 virtio.js's own transport is gone (about 410 lines): every device takes the core's (virtio_pci.rs, 32
+  devices now; a device beyond them is an error), the capabilities' structs give their sizes only (the PCI capability
+  list), the I/O port handlers, the JavaScript MMIO range and the interrupt fallback are removed. virtio.js keeps the
+  devices' options, the device-specific configuration's fields (core_config, byte by byte in a memory BAR as before),
+  the queues' views and the snapshot format. Checked: tests/devices virtio_9p, virtio_balloon, virtio_console,
+  fetch_network; tests/virtio_gpu.mjs; tests/q35.mjs (virtio-rng); buildroot virtio-net DHCP and pings across a
+  snapshot as on Vibe-Claude-rust; suites passed.

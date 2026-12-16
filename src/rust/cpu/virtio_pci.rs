@@ -8,7 +8,7 @@
 
 use crate::cpu::cpu::js;
 
-pub const DEVICES: usize = 16;
+pub const DEVICES: usize = 32;
 pub const QUEUES: usize = 16;
 
 // the fields of a device (i32), as virtio.js's VirtIO
