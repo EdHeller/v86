@@ -14,7 +14,13 @@ export function reference_draw(vga)
     // vga_replot over everything
     const start = 0;
     const end = Math.min((width * height | 0xF), VGA_PIXEL_BUFFER_SIZE - 1);
-    const addr_shift = vga.vga_addr_shift_count();
+    // (src/vga.js's vga_addr_shift_count, in multiples of 0x40: word mode 2, byte mode 3, doubleword mode 1,
+    // one less with 8-bit PEL)
+    let shift_count = 0x80;
+    shift_count += ~vga.underline_location_register & vga.crtc_mode & 0x40;
+    shift_count -= vga.underline_location_register & 0x40;
+    shift_count -= vga.attribute_mode & 0x40;
+    const addr_shift = shift_count >>> 6;
     const addr_substitution = ~vga.crtc_mode & 0x3;
     const shift_mode = vga.planar_mode & 0x60;
     const pel_width = vga.attribute_mode & 0x40;

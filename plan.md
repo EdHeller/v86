@@ -855,3 +855,10 @@ Progress (branch `Vibe-Claude-rust-only`):
   statediff.mjs): the baseline's save_state and this one give the same file for one emulator (only bytes that
   differ between two baseline saves differ), each restores the other's file, a zstd-compressed state restores the
   same in both, and 10 broken files give the same errors; tests/api/state.js and the suites passed.
+- 2026-12-16 VGA: src/vga.js's copy of the legacy window's host interface (read modes, latches, the four write
+  modes, rotate/set-reset/logical/bitmask, chain 4, odd/even, text cells, VBE banked access) is gone: its memory map
+  handler, still reached by the parallel vCPU workers' accesses through the main thread, calls the core's
+  (vga_host_read8/vga_host_write8, the code the core runs for its own accesses), and the address-to-pixel and shift
+  helpers are the core's (vga_addr_to_pixel, vga_addr_shift_count); the unused vga_bytes_per_line and
+  scan_line_to_screen_row copies are gone. New tests/x64/smp/14_worker_vga.asm: a worker core writes and reads text
+  cells at 0xB8000 and the boot core reads them back (it fails with the handler broken). Suites passed.

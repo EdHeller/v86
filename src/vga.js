@@ -32,26 +32,6 @@ const VGA_MIN_MEMORY_SIZE = 4 * VGA_BANK_SIZE;
  */
 const VGA_MAX_MEMORY_SIZE = 256 * 1024 * 1024;
 
-/**
- * @see {@link http://www.osdever.net/FreeVGA/vga/graphreg.htm#06}
- */
-const VGA_HOST_MEMORY_SPACE_START = Uint32Array.from([
-    0xA0000,
-    0xA0000,
-    0xB0000,
-    0xB8000,
-]);
-
-/**
- * @see {@link http://www.osdever.net/FreeVGA/vga/graphreg.htm#06}
- */
-const VGA_HOST_MEMORY_SPACE_SIZE = Uint32Array.from([
-    0x20000, // 128K
-    0x10000, // 64K
-    0x8000, // 32K
-    0x8000, // 32K
-]);
-
 // struct VgaLegacy in src/rust/cpu/vga_legacy.rs: these 32-bit fields, the dirty fields, then at 72 the bitmap of
 // written text cells and at 72 + 4096 the four planes
 const VGA_CORE_FIELDS = [
@@ -678,280 +658,16 @@ VGAScreen.prototype.set_state = function(state)
     this.complete_redraw();
 };
 
+// (the window's reads and writes are the core's, src/rust/cpu/vga_legacy.rs: the core answers them itself except
+// for the parallel vCPU workers' accesses, which reach these handlers through the main thread)
 VGAScreen.prototype.vga_memory_read = function(addr)
 {
-    if(this.svga_enabled)
-    {
-        // vbe banked mode (accessing svga memory through the regular vga memory range)
-        return this.cpu.read8((addr - 0xA0000 | this.svga_bank_offset) + VGA_LFB_ADDRESS | 0);
-    }
-
-    var memory_space_select = this.miscellaneous_graphics_register >> 2 & 0x3;
-    addr -= VGA_HOST_MEMORY_SPACE_START[memory_space_select];
-
-    // VGA chip only decodes addresses within the selected memory space.
-    if(addr < 0 || addr >= VGA_HOST_MEMORY_SPACE_SIZE[memory_space_select])
-    {
-        dbg_log("vga read outside memory space: addr:" + h(addr >>> 0), LOG_VGA);
-        return 0;
-    }
-
-    this.latch_dword = this.plane0[addr];
-    this.latch_dword |= this.plane1[addr] << 8;
-    this.latch_dword |= this.plane2[addr] << 16;
-    this.latch_dword |= this.plane3[addr] << 24;
-
-    if(this.planar_mode & 0x08)
-    {
-        // read mode 1
-        var reading = 0xFF;
-
-        if(this.color_dont_care & 0x1)
-        {
-            reading &= this.plane0[addr] ^ ~(this.color_compare & 0x1 ? 0xFF : 0x00);
-        }
-        if(this.color_dont_care & 0x2)
-        {
-            reading &= this.plane1[addr] ^ ~(this.color_compare & 0x2 ? 0xFF : 0x00);
-        }
-        if(this.color_dont_care & 0x4)
-        {
-            reading &= this.plane2[addr] ^ ~(this.color_compare & 0x4 ? 0xFF : 0x00);
-        }
-        if(this.color_dont_care & 0x8)
-        {
-            reading &= this.plane3[addr] ^ ~(this.color_compare & 0x8 ? 0xFF : 0x00);
-        }
-
-        return reading;
-    }
-    else
-    {
-        // read mode 0
-
-        var plane = this.plane_read;
-        if(!this.graphical_mode)
-        {
-            // We store all text data linearly and font data in plane 2.
-            // TODO: works well for planes 0 and 2, but what about plane 1?
-            plane &= 0x3;
-        }
-        else if(this.sequencer_memory_mode & 0x8)
-        {
-            // Chain 4
-            plane = addr & 0x3;
-            addr &= ~0x3;
-        }
-        else if(this.planar_mode & 0x10)
-        {
-            // Odd/Even host read
-            plane = addr & 0x1;
-            addr &= ~0x1;
-        }
-        return this.vga_memory[plane << 16 | addr];
-    }
+    return this.cpu.vga_host_read8(addr);
 };
 
 VGAScreen.prototype.vga_memory_write = function(addr, value)
 {
-    if(this.svga_enabled)
-    {
-        // vbe banked mode (accessing svga memory through the regular vga memory range)
-        this.cpu.write8((addr - 0xA0000 | this.svga_bank_offset) + VGA_LFB_ADDRESS | 0, value);
-        return;
-    }
-
-    var memory_space_select = this.miscellaneous_graphics_register >> 2 & 0x3;
-    addr -= VGA_HOST_MEMORY_SPACE_START[memory_space_select];
-
-    if(addr < 0 || addr >= VGA_HOST_MEMORY_SPACE_SIZE[memory_space_select])
-    {
-        dbg_log("vga write outside memory space: addr:" + h(addr >>> 0) + ", value:" + h(value), LOG_VGA);
-        return;
-    }
-
-    if(this.graphical_mode)
-    {
-        this.vga_memory_write_graphical(addr, value);
-    }
-    else if(!(this.plane_write_bm & 0x3))
-    {
-        if(this.plane_write_bm & 0x4)
-        {
-            // write to plane 2 (font-bitmap)
-            this.plane2[addr] = value;
-        }
-    }
-    else
-    {
-        this.vga_memory_write_text_mode(addr, value);
-    }
-};
-
-VGAScreen.prototype.vga_memory_write_graphical = function(addr, value)
-{
-    var plane_dword;
-    var write_mode = this.planar_mode & 3;
-    var bitmask = this.apply_feed(this.planar_bitmap);
-    var setreset_dword = this.apply_expand(this.planar_setreset);
-    var setreset_enable_dword = this.apply_expand(this.planar_setreset_enable);
-
-    // Write modes - see http://www.osdever.net/FreeVGA/vga/graphreg.htm#05
-    switch(write_mode)
-    {
-        case 0:
-            value = this.apply_rotate(value);
-            plane_dword = this.apply_feed(value);
-            plane_dword = this.apply_setreset(plane_dword, setreset_enable_dword);
-            plane_dword = this.apply_logical(plane_dword, this.latch_dword);
-            plane_dword = this.apply_bitmask(plane_dword, bitmask);
-            break;
-        case 1:
-            plane_dword = this.latch_dword;
-            break;
-        case 2:
-            plane_dword = this.apply_expand(value);
-            plane_dword = this.apply_logical(plane_dword, this.latch_dword);
-            plane_dword = this.apply_bitmask(plane_dword, bitmask);
-            break;
-        case 3:
-            value = this.apply_rotate(value);
-            bitmask &= this.apply_feed(value);
-            plane_dword = setreset_dword;
-            plane_dword = this.apply_bitmask(plane_dword, bitmask);
-            break;
-    }
-
-    var plane_select = 0xF;
-
-    switch(this.sequencer_memory_mode & 0xC)
-    {
-        // Odd/Even (aka chain 2)
-        case 0x0:
-            plane_select = 0x5 << (addr & 0x1);
-            addr &= ~0x1;
-            break;
-
-        // Chain 4
-        // Note: FreeVGA may have mistakenly stated that this bit field is
-        // for system read only, yet the IBM Open Source Graphics Programmer's
-        // Reference Manual explicitly states "both read and write".
-        case 0x8:
-        case 0xC:
-            plane_select = 1 << (addr & 0x3);
-            addr &= ~0x3;
-            break;
-    }
-
-    // Plane masks take precedence
-    // See: http://www.osdever.net/FreeVGA/vga/seqreg.htm#02
-    plane_select &= this.plane_write_bm;
-
-    if(plane_select & 0x1) this.plane0[addr] = (plane_dword >> 0) & 0xFF;
-    if(plane_select & 0x2) this.plane1[addr] = (plane_dword >> 8) & 0xFF;
-    if(plane_select & 0x4) this.plane2[addr] = (plane_dword >> 16) & 0xFF;
-    if(plane_select & 0x8) this.plane3[addr] = (plane_dword >> 24) & 0xFF;
-
-    var pixel_addr = this.vga_addr_to_pixel(addr);
-    this.partial_replot(pixel_addr, pixel_addr + 7);
-};
-
-/**
- * Copies data_byte into the four planes, with each plane
- * represented by an 8-bit field inside the dword.
- * @param {number} data_byte
- * @return {number} 32-bit number representing the bytes for each plane.
- */
-VGAScreen.prototype.apply_feed = function(data_byte)
-{
-    var dword = data_byte;
-    dword |= data_byte << 8;
-    dword |= data_byte << 16;
-    dword |= data_byte << 24;
-    return dword;
-};
-
-/**
- * Expands bits 0 to 3 to ocupy bits 0 to 31. Each
- * bit is expanded to 0xFF if set or 0x00 if clear.
- * @param {number} data_byte
- * @return {number} 32-bit number representing the bytes for each plane.
- */
-VGAScreen.prototype.apply_expand = function(data_byte)
-{
-    var dword = data_byte & 0x1 ? 0xFF : 0x00;
-    dword |= (data_byte & 0x2 ? 0xFF : 0x00) << 8;
-    dword |= (data_byte & 0x4 ? 0xFF : 0x00) << 16;
-    dword |= (data_byte & 0x8 ? 0xFF : 0x00) << 24;
-    return dword;
-};
-
-/**
- * Planar Write - Barrel Shifter
- * @param {number} data_byte
- * @return {number}
- * @see {@link http://www.phatcode.net/res/224/files/html/ch25/25-01.html#Heading3}
- * @see {@link http://www.osdever.net/FreeVGA/vga/graphreg.htm#03}
- */
-VGAScreen.prototype.apply_rotate = function(data_byte)
-{
-    var wrapped = data_byte | (data_byte << 8);
-    var count = this.planar_rotate_reg & 0x7;
-    var shifted = wrapped >>> count;
-    return shifted & 0xFF;
-};
-
-/**
- * Planar Write - Set / Reset Circuitry
- * @param {number} data_dword
- * @param {number} enable_dword
- * @return {number}
- * @see {@link http://www.phatcode.net/res/224/files/html/ch25/25-03.html#Heading5}
- * @see {@link http://www.osdever.net/FreeVGA/vga/graphreg.htm#00}
- */
-VGAScreen.prototype.apply_setreset = function(data_dword, enable_dword)
-{
-    var setreset_dword = this.apply_expand(this.planar_setreset);
-    data_dword |= enable_dword & setreset_dword;
-    data_dword &= ~enable_dword | setreset_dword;
-    return data_dword;
-};
-
-/**
- * Planar Write - ALU Unit
- * @param {number} data_dword
- * @param {number} latch_dword
- * @return {number}
- * @see {@link http://www.phatcode.net/res/224/files/html/ch24/24-01.html#Heading3}
- * @see {@link http://www.osdever.net/FreeVGA/vga/graphreg.htm#03}
- */
-VGAScreen.prototype.apply_logical = function(data_dword, latch_dword)
-{
-    switch(this.planar_rotate_reg & 0x18)
-    {
-        case 0x08:
-            return data_dword & latch_dword;
-        case 0x10:
-            return data_dword | latch_dword;
-        case 0x18:
-            return data_dword ^ latch_dword;
-    }
-    return data_dword;
-};
-
-/**
- * Planar Write - Bitmask Unit
- * @param {number} data_dword
- * @param {number} bitmask_dword
- * @return {number}
- * @see {@link http://www.phatcode.net/res/224/files/html/ch25/25-01.html#Heading2}
- * @see {@link http://www.osdever.net/FreeVGA/vga/graphreg.htm#08}
- */
-VGAScreen.prototype.apply_bitmask = function(data_dword, bitmask_dword)
-{
-    var plane_dword = bitmask_dword & data_dword;
-    plane_dword |= ~bitmask_dword & this.latch_dword;
-    return plane_dword;
+    this.cpu.vga_host_write8(addr, value);
 };
 
 VGAScreen.prototype.text_mode_redraw = function()
@@ -1037,7 +753,7 @@ VGAScreen.prototype.sync_from_core = function()
         if((this.crtc_mode & 3) === 3)
         {
             // (one pixel range: without substituted address bits the address order is the pixel order)
-            this.partial_replot(this.vga_addr_to_pixel(min), this.vga_addr_to_pixel(max) + 7);
+            this.partial_replot(this.cpu.vga_addr_to_pixel(min), this.cpu.vga_addr_to_pixel(max) + 7);
         }
         else
         {
@@ -1123,122 +839,6 @@ VGAScreen.prototype.reset_diffs = function()
 VGAScreen.prototype.destroy = function()
 {
 
-};
-
-VGAScreen.prototype.vga_bytes_per_line = function()
-{
-    var bytes_per_line = this.offset_register << 2;
-    if(this.underline_location_register & 0x40) bytes_per_line <<= 1;
-    else if(this.crtc_mode & 0x40) bytes_per_line >>>= 1;
-    return bytes_per_line;
-};
-
-VGAScreen.prototype.vga_addr_shift_count = function()
-{
-    // Count in multiples of 0x40 for convenience
-    // Left shift 2 for word mode - 2 bytes per dot clock
-    var shift_count = 0x80;
-
-    // Left shift 3 for byte mode - 1 byte per dot clock
-    shift_count += ~this.underline_location_register & this.crtc_mode & 0x40;
-
-    // Left shift 1 for doubleword mode - 4 bytes per dot clock
-    shift_count -= this.underline_location_register & 0x40;
-
-    // But shift one less if PEL width mode - 2 dot clocks per pixel
-    shift_count -= this.attribute_mode & 0x40;
-
-    return shift_count >>> 6;
-};
-
-VGAScreen.prototype.vga_addr_to_pixel = function(addr)
-{
-    var shift_count = this.vga_addr_shift_count();
-
-    // Undo effects of substituted bits 13 and 14
-    // Assumptions:
-    //  - max_scan_line register is set to the values shown below
-    //  - Each scan line stays within the offset alignment
-    //  - No panning and no page flipping after drawing
-    if(~this.crtc_mode & 0x3)
-    {
-        var pixel_addr = addr - this.start_address;
-
-        // Remove substituted bits
-        pixel_addr &= this.crtc_mode << 13 | ~0x6000;
-
-        // Convert to 1 pixel per address
-        pixel_addr <<= shift_count;
-
-        // Decompose address
-        var row = pixel_addr / this.virtual_width | 0;
-        var col = pixel_addr % this.virtual_width;
-
-        switch(this.crtc_mode & 0x3)
-        {
-            case 0x2:
-                // Alternating rows using bit 13
-                // Assumes max scan line = 1
-                row = row << 1 | (addr >> 13 & 0x1);
-                break;
-            case 0x1:
-                // Alternating rows using bit 14
-                // Assumes max scan line = 3
-                row = row << 1 | (addr >> 14 & 0x1);
-                break;
-            case 0x0:
-                // Cycling through rows using bit 13 and 14
-                // Assumes max scan line = 3
-                row = row << 2 | (addr >> 13 & 0x3);
-                break;
-        }
-
-        // Reassemble address
-        return row * this.virtual_width + col + (this.start_address << shift_count);
-    }
-    else
-    {
-        // Convert to 1 pixel per address
-        return addr << shift_count;
-    }
-};
-
-VGAScreen.prototype.scan_line_to_screen_row = function(scan_line)
-{
-    // Double scanning. The clock to the row scan counter is halved
-    // so it is not affected by the memory address bit substitutions below
-    if(this.max_scan_line & 0x80)
-    {
-        scan_line >>>= 1;
-    }
-
-    // Maximum scan line, aka scan lines per character row
-    // This is the number of repeats - 1 for graphic modes
-    var repeat_factor = 1 + (this.max_scan_line & 0x1F);
-    scan_line = Math.ceil(scan_line / repeat_factor);
-
-    // Odd and Even Row Scan Counter
-    // Despite repeated address counter values, because bit 13 of the shifted
-    // address is substituted with bit 0 of the row scan counter, a different
-    // display buffer address is generated instead of repeated
-    // Assumes maximum scan line register is set to 2 or 4.
-    // Note: can't assert this as register values may not be fully programmed.
-    if(!(this.crtc_mode & 0x1))
-    {
-        scan_line <<= 1;
-    }
-
-    // Undo effects of substituted bit 14
-    // Assumes maximum scan line register is set to 2 or 4
-    // Note: can't assert this as register values may not be fully programmed.
-    // Other maximum scan line register values would result in weird addressing
-    // anyway
-    if(!(this.crtc_mode & 0x2))
-    {
-        scan_line <<= 1;
-    }
-
-    return scan_line;
 };
 
 /**
@@ -2160,7 +1760,7 @@ VGAScreen.prototype.vga_replot = function()
         return;
     }
     // (the planes to palette indices: in the core, src/rust/cpu/vga_legacy.rs)
-    this.cpu.vga_replot(start, end, this.vga_addr_shift_count(), ~this.crtc_mode & 0x3, this.planar_mode & 0x60,
+    this.cpu.vga_replot(start, end, this.cpu.vga_addr_shift_count(), ~this.crtc_mode & 0x3, this.planar_mode & 0x60,
         !!(this.attribute_mode & 0x40), this.virtual_width, this.start_address);
 };
 

@@ -240,6 +240,15 @@ pub unsafe fn read8(addr: u32) -> i32 { vga().read(addr) }
 
 pub unsafe fn write8(addr: u32, value: i32) { vga().write(addr, value as u8) }
 
+/// The legacy window for JavaScript's memory map handler (reached from the parallel vCPU workers through the main
+/// thread, where `serves` is false only for them): the planes, or the frame buffer's bank in VBE banked mode
+#[no_mangle]
+pub unsafe fn vga_host_read8(addr: u32) -> i32 { if vga().svga_enabled != 0 { banked_read8(addr) } else { read8(addr) } }
+#[no_mangle]
+pub unsafe fn vga_host_write8(addr: u32, value: i32) {
+    if vga().svga_enabled != 0 { banked_write8(addr, value) } else { write8(addr, value) }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Drawing, once per frame (src/vga.js's screen_fill_buffer): the planes to one palette index per pixel (replot),
 // the indices through the attribute controller's and the DAC's palettes to RGBA (redraw), and the 256 colour VBE
@@ -1179,6 +1188,8 @@ fn bytes_per_line() -> i32 {
 }
 
 /// The shift from a display address to a pixel number
+#[no_mangle]
+pub fn vga_addr_shift_count() -> i32 { addr_shift_count() }
 fn addr_shift_count() -> i32 {
     let r = regs();
     // in multiples of 0x40: word mode 2 (2 bytes per dot clock), byte mode 3, doubleword mode 1, one less with 8-bit PEL
@@ -1190,6 +1201,8 @@ fn addr_shift_count() -> i32 {
 }
 
 /// The pixel number of a display address (the substituted address bits 13 and 14 undone)
+#[no_mangle]
+pub fn vga_addr_to_pixel(addr: i32) -> i32 { addr_to_pixel(addr) }
 fn addr_to_pixel(addr: i32) -> i32 {
     let r = regs();
     let shift = addr_shift_count();
