@@ -264,25 +264,11 @@ PCI.prototype.set_state = function(state)
             continue;
         }
 
-        for(var bar_nr = 0; bar_nr < device.pci_bars.length; bar_nr++)
-        {
-            var value = space[(0x10 >> 2) + bar_nr];
-
-            if(value & 1)
-            {
-                var bar = device.pci_bars[bar_nr];
-                var from = bar.original_bar & ~1 & 0xFFFF;
-                var to = value & ~1 & 0xFFFF;
-                this.set_io_bars(bar, from, to);
-            }
-            else
-            {
-                // memory, cannot be changed
-            }
-        }
-
         this.device_spaces[i].set(space);
     }
+
+    // the ports of the I/O BARs as the snapshot has them (memory BARs cannot be changed)
+    this.cpu.pci_restore_io_bars();
 
     this.pci_addr.set(state[256]);
     this.pci_value.set(state[257]);
@@ -631,23 +617,14 @@ PCI.prototype.register_device = function(device)
         dbg_log("device "+ device.name +" register bar of size "+bar.size +" at " + h(bar_base), LOG_PCI);
 
         bar.original_bar = bar_base;
-        bar.entries = [];
-
-        if(type === 0)
-        {
-            // memory, not needed currently
-        }
-        else
-        {
-            dbg_assert(type === 1);
-            var port = bar_base & ~1;
-
-            for(var j = 0; j < bar.size; j++)
-            {
-                bar.entries[j] = this.io.ports[port + j];
-            }
-        }
+        // (the core sizes and moves it: src/rust/cpu/pci.rs; I/O BARs through its port map)
+        this.cpu.pci_set_bar(device_id, i, bar.size, type === 0 && !!bar.on_move);
     }
+    for(var i = device.pci_bars.length; i < 6; i++)
+    {
+        this.cpu.pci_set_bar(device_id, i, 0, false);
+    }
+    this.cpu.pci_set_rom(device_id, device.pci_rom_size | 0, device.pci_rom_address | 0);
 
     return space;
 };
@@ -687,31 +664,9 @@ PCI.prototype.update_flags = function(bdf)
 
 PCI.prototype.set_io_bars = function(bar, from, to)
 {
-    var count = bar.size;
-    dbg_log("Move io bars: from=" + h(from) + " to=" + h(to) + " count=" + count, LOG_PCI);
-
-    var ports = this.io.ports;
-
-    for(var i = 0; i < count; i++)
-    {
-        var old_entry = ports[from + i];
-
-        if(from + i >= 0x1000)
-        {
-            ports[from + i] = this.io.create_empty_entry();
-            this.io.sync_port(from + i);
-        }
-
-        var entry = bar.entries[i];
-        var empty_entry = ports[to + i];
-        dbg_assert(entry && empty_entry);
-
-        if(to + i >= 0x1000)
-        {
-            ports[to + i] = entry;
-            this.io.sync_port(to + i);
-        }
-    }
+    dbg_log("Move io bars: from=" + h(from) + " to=" + h(to) + " count=" + bar.size, LOG_PCI);
+    // (the core's port map: src/io.js looks its entries up through it)
+    this.cpu.io_ports_move(bar.original_bar & ~1 & 0xFFFF, bar.size, from, to);
 };
 
 PCI.prototype.raise_irq = function(pci_id)

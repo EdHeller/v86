@@ -730,3 +730,12 @@ Progress (branch `Vibe-Claude-rust-only`):
   80x256 on the way); the final states are the same. Found by tests/api/state and 2g-mem: the core's heap addresses
   (vga_text_cells_addr, vga_layers_addr) can be above 2 GB, so JS reads them unsigned (>>> 0); the layers one was
   latent in the previous commit. Left: the drawing (sub-step 5).
+- 2026-12-16 PCI BARs and the port table: the core sizes BARs, keeps memory BARs where they were registered, answers
+  the ROM address and moves I/O BARs (pci.rs bar_write, from pci_set_bar/pci_set_rom at registration); a move is a
+  port map in ports.rs (port -> the port its device registered, or EMPTY), which the core's handled() and io.js's
+  port_* lookups go through, so io.js's table no longer changes. Left to JavaScript: moves of relocatable memory BARs
+  (their devices' on_move: hda, xhci, ehci, virtio, plugins), 8/16-bit BAR writes, and every write of functions with
+  hooks or on Q35 (pci.js set_io_bars calls the core's io_ports_move). Snapshots: pci_restore_io_bars rebuilds the
+  map from the restored spaces. Checked by booting buildroot with ne2k or virtio-net, virtio console and the IDE bus
+  master: configuration spaces, the guest's /proc/ioports and lspci, the NIC up, and a snapshot round trip identical
+  to Vibe-Claude-rust (but for the random MAC).

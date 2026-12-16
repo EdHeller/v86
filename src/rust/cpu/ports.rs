@@ -13,6 +13,45 @@ pub const READ_BLOCK: u8 = 64;
 pub const WRITE_BLOCK: u8 = 128;
 
 static mut FLAGS: [u8; 0x10000] = [0; 0x10000];
+/// Where each port's accesses go in JavaScript's table: the port its device registered (I/O BARs moved by the guest,
+/// src/rust/cpu/pci.rs), or EMPTY. (src/io.js looks its entries up through it; the flags are by registered port)
+static mut MAP: [u32; 0x10000] = identity();
+pub const EMPTY: u32 = 0x10000;
+
+const fn identity() -> [u32; 0x10000] {
+    let mut map = [0; 0x10000];
+    let mut i = 0;
+    while i < 0x10000 {
+        map[i] = i as u32;
+        i += 1;
+    }
+    map
+}
+
+#[no_mangle]
+pub fn io_ports_map_addr() -> u32 { &raw mut MAP as u32 }
+
+/// Every port to itself again (before the BARs of a snapshot are applied)
+#[allow(static_mut_refs)]
+pub unsafe fn map_reset() { MAP = identity(); }
+
+/// The ports of an I/O BAR registered at `original` (size ports) answered at `to` instead of `from` (as src/pci.js's
+/// set_io_bars did: only ports from 0x1000 change, the legacy ones keep their devices)
+#[no_mangle]
+pub unsafe fn io_ports_move(original: i32, size: i32, from: i32, to: i32) {
+    for i in 0..size {
+        let port = from + i;
+        if port >= 0x1000 && port < 0x10000 {
+            MAP[port as usize] = EMPTY;
+        }
+    }
+    for i in 0..size {
+        let port = to + i;
+        if port >= 0x1000 && port < 0x10000 {
+            MAP[port as usize] = (original + i) as u32 & 0xFFFF;
+        }
+    }
+}
 /// the table is filled (JavaScript's IO made); until then every access goes to JavaScript
 static mut READY: bool = false;
 static mut PORT_92: u8 = 0;
@@ -26,7 +65,11 @@ pub unsafe fn io_ports_ready(ready: bool) { READY = ready; }
 /// Whether a device in JavaScript answers this access (false only when the table says nobody does)
 #[inline]
 pub unsafe fn handled(port: i32, what: u8) -> bool {
-    !READY || super::parallel::WORKER || FLAGS[port as usize & 0xFFFF] & what != 0
+    if !READY || super::parallel::WORKER {
+        return true;
+    }
+    let to = MAP[port as usize & 0xFFFF];
+    to != EMPTY && FLAGS[to as usize] & what != 0
 }
 
 #[no_mangle]

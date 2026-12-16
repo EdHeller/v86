@@ -507,6 +507,8 @@ CPU.prototype.wasm_patch = function()
     this.uart_set_modem_status_bit = get_import("uart_set_modem_status_bit");
     this.io_ports_flags_addr = get_import("io_ports_flags_addr");
     this.io_ports_ready = get_import("io_ports_ready");
+    this.io_ports_map_addr = get_import("io_ports_map_addr");
+    this.io_ports_move = get_import("io_ports_move");
     this.port92_read = get_import("port92_read");
     this.port92_write = get_import("port92_write");
 
@@ -560,6 +562,9 @@ CPU.prototype.wasm_patch = function()
     this.get_pci_addr = get_import("get_pci_addr");
     this.pci_init = get_import("pci_init");
     this.pci_set_flags = get_import("pci_set_flags");
+    this.pci_set_bar = get_import("pci_set_bar");
+    this.pci_set_rom = get_import("pci_set_rom");
+    this.pci_restore_io_bars = get_import("pci_restore_io_bars");
 
     this.get_acpi_addr = get_import("get_acpi_addr");
     this.acpi_init = get_import("acpi_init");

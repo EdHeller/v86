@@ -1,5 +1,6 @@
-// PCI configuration mechanism #1 (ports 0xCF8 and 0xCFC) and the configuration spaces of every function. Was
-// src/pci.js, which keeps registering devices, the writes that move or size BARs and the ROM, the PAM registers,
+// PCI configuration mechanism #1 (ports 0xCF8 and 0xCFC) and the configuration spaces of every function, the BARs
+// (sizing, I/O moves) and the ROM address. Was src/pci.js, which keeps registering devices, the moves of
+// relocatable memory BARs (their devices' on_move), the PAM registers,
 // the hooks of plugin devices, the reset sequence of 0xCF9, interrupt routing and the snapshot format; it works on
 // the spaces in this module's memory. http://wiki.osdev.org/PCI
 
@@ -108,7 +109,125 @@ pub unsafe fn serves(port: i32, size: i32, value: i32, write: bool) -> bool {
         // (no function there: the write does nothing, as in JavaScript)
         return true;
     }
-    p.flags[bdf] & FLAG_JS_WRITES == 0 && !(0x10..0x34).contains(&offset) && !(offset < 0x10 && offset + (size as u32 / 8) > 0x10)
+    if p.flags[bdf] & FLAG_JS_WRITES != 0 {
+        return false;
+    }
+    if (0x10..0x34).contains(&offset) || offset < 0x10 && offset + (size as u32 / 8) > 0x10 {
+        // the BARs and the ROM address: whole dwords here, but a relocatable memory BAR's move is its device's
+        return size == 32 && offset & 3 == 0 && !relocation(bdf, offset as usize, value);
+    }
+    true
+}
+
+/// Per function: its BARs (size, the value registered, kind) and ROM, as src/pci.js registered them
+struct Bars {
+    size: [[u32; 6]; 256],
+    original: [[i32; 6]; 256],
+    /// 0 none, 1 a BAR, 2 a memory BAR its device moves (on_move in JavaScript)
+    kind: [[u8; 6]; 256],
+    rom_size: [i32; 256],
+    rom_address: [i32; 256],
+}
+static mut BARS: Bars =
+    Bars { size: [[0; 6]; 256], original: [[0; 6]; 256], kind: [[0; 6]; 256], rom_size: [0; 256], rom_address: [0; 256] };
+
+#[allow(static_mut_refs)]
+fn bars() -> &'static mut Bars { unsafe { &mut BARS } }
+
+/// A BAR of a function registered (its value as registered is in the configuration space now)
+#[no_mangle]
+pub unsafe fn pci_set_bar(bdf: i32, nr: i32, size: i32, relocatable: bool) {
+    let (bdf, nr) = (bdf as usize & 0xFF, nr as usize);
+    if nr >= 6 {
+        return;
+    }
+    let b = bars();
+    b.size[bdf][nr] = size as u32;
+    b.original[bdf][nr] = pci().spaces[bdf][4 + nr];
+    b.kind[bdf][nr] = if size == 0 { 0 } else if relocatable { 2 } else { 1 };
+}
+
+/// A function's expansion ROM (size 0: none)
+#[no_mangle]
+pub unsafe fn pci_set_rom(bdf: i32, size: i32, address: i32) {
+    let b = bars();
+    b.rom_size[bdf as usize & 0xFF] = size;
+    b.rom_address[bdf as usize & 0xFF] = address;
+}
+
+/// Whether this dword write moves a relocatable memory BAR (left to JavaScript: its device's on_move)
+unsafe fn relocation(bdf: usize, offset: usize, written: i32) -> bool {
+    if !(0x10..0x28).contains(&offset) {
+        return false;
+    }
+    let nr = (offset - 0x10) >> 2;
+    let b = bars();
+    b.kind[bdf][nr] == 2 && pci().spaces[bdf][offset >> 2] & 1 == 0 && (written | 3 | (b.size[bdf][nr] - 1) as i32) != -1
+}
+
+/// A dword written to a BAR or the ROM address (src/pci.js pci_write32_raw's)
+unsafe fn bar_write(bdf: usize, offset: usize, mut written: i32) {
+    let space = &mut pci().spaces[bdf];
+    let b = bars();
+    if (0x10..0x28).contains(&offset) {
+        let nr = (offset - 0x10) >> 2;
+        let at = offset >> 2;
+        if b.kind[bdf][nr] == 0 {
+            space[at] = 0;
+            return;
+        }
+        let size = b.size[bdf][nr];
+        let io = space[at] & 1;
+        if (written | 3 | (size - 1) as i32) == -1 {
+            // sizing
+            written = !((size - 1) as i32) | io;
+            if io == 0 {
+                space[at] = written;
+            }
+        }
+        else if io == 0 {
+            // a memory BAR stays where it was registered
+            space[at] = b.original[bdf][nr];
+        }
+        if io == 1 {
+            let from = space[at] & !1 & 0xFFFF;
+            let to = written & !1 & 0xFFFF;
+            super::ports::io_ports_move(b.original[bdf][nr] & !1 & 0xFFFF, size as i32, from, to);
+            space[at] = written | 1;
+        }
+    }
+    else if offset == 0x30 {
+        space[offset >> 2] = if b.rom_size[bdf] != 0 {
+            if (written | 0x7FF) == -1 { -b.rom_size[bdf] } else { b.rom_address[bdf] }
+        }
+        else {
+            0
+        };
+    }
+    else {
+        // 0x28, 0x2C: plain
+        space[offset >> 2] = written;
+    }
+}
+
+/// The ports of the I/O BARs as a snapshot's configuration spaces have them (after they were restored)
+#[no_mangle]
+pub unsafe fn pci_restore_io_bars() {
+    super::ports::map_reset();
+    let b = bars();
+    for bdf in 0..256 {
+        for nr in 0..6 {
+            let value = pci().spaces[bdf][4 + nr];
+            if b.kind[bdf][nr] != 0 && value & 1 != 0 {
+                super::ports::io_ports_move(
+                    b.original[bdf][nr] & !1 & 0xFFFF,
+                    b.size[bdf][nr] as i32,
+                    b.original[bdf][nr] & !1 & 0xFFFF,
+                    value & !1 & 0xFFFF,
+                );
+            }
+        }
+    }
 }
 
 #[no_mangle]
@@ -140,6 +259,11 @@ pub unsafe fn pci_port_write(port: i32, size: i32, value: i32) {
         return;
     }
     let offset = (address & 0xFF) as usize;
+    if (0x10..0x34).contains(&offset) {
+        // (serves let only whole dwords through)
+        bar_write(bdf, offset, value);
+        return;
+    }
     let space = &mut p.spaces[bdf];
     for i in 0..bytes {
         let at = offset + i;

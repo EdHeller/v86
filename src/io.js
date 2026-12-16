@@ -28,6 +28,13 @@ export function IO(cpu)
         this.ports[i] = this.create_empty_entry();
     }
 
+    /** @const the entry of ports no device answers (I/O BARs moved away) */
+    this.empty_entry = this.create_empty_entry();
+
+    // the core's map from ports to the ports their devices registered (I/O BARs moved by the guest:
+    // src/rust/cpu/ports.rs); a view made again when the module's memory has grown
+    this.map_view = null;
+
     // the core's copy of which accesses a device here answers (src/rust/cpu/ports.rs): accesses no device answers
     // get the empty port's value there, without a call. Kept in step by sync_port.
     if(cpu.io_ports_flags_addr)
@@ -84,6 +91,22 @@ IO.prototype.sync_port = function(port_addr)
         (e.read_block ? 64 : 0) |
         (e.write_block ? 128 : 0);
     new Uint8Array(cpu.wasm_memory.buffer, cpu.io_ports_flags_addr(), 0x10000)[port_addr & 0xFFFF] = flags;
+};
+
+/**
+ * The entry that answers a port (through the core's map of moved I/O BARs)
+ * @param {number} port_addr
+ */
+IO.prototype.entry = function(port_addr)
+{
+    const cpu = this.cpu;
+    if(!cpu.io_ports_map_addr) return this.ports[port_addr];
+    if(!this.map_view || this.map_view.buffer !== cpu.wasm_memory.buffer)
+    {
+        this.map_view = new Uint32Array(cpu.wasm_memory.buffer, cpu.io_ports_map_addr() >>> 0, 0x10000);
+    }
+    const to = this.map_view[port_addr & 0xFFFF];
+    return to === 0x10000 ? this.empty_entry : this.ports[to];
 };
 
 IO.prototype.create_empty_entry = function()
@@ -428,7 +451,7 @@ IO.prototype.mmap_unregister_range = function(addr, size, owner)
 
 IO.prototype.port_write8 = function(port_addr, data)
 {
-    var entry = this.ports[port_addr];
+    var entry = this.entry(port_addr);
 
     if(entry.write8 === this.empty_port_write || LOG_ALL_IO)
     {
@@ -442,7 +465,7 @@ IO.prototype.port_write8 = function(port_addr, data)
 
 IO.prototype.port_write16 = function(port_addr, data)
 {
-    var entry = this.ports[port_addr];
+    var entry = this.entry(port_addr);
 
     if(entry.write16 === this.empty_port_write || LOG_ALL_IO)
     {
@@ -456,7 +479,7 @@ IO.prototype.port_write16 = function(port_addr, data)
 
 IO.prototype.port_write32 = function(port_addr, data)
 {
-    var entry = this.ports[port_addr];
+    var entry = this.entry(port_addr);
 
     if(entry.write32 === this.empty_port_write || LOG_ALL_IO)
     {
@@ -470,7 +493,7 @@ IO.prototype.port_write32 = function(port_addr, data)
 
 IO.prototype.port_read8 = function(port_addr)
 {
-    var entry = this.ports[port_addr];
+    var entry = this.entry(port_addr);
 
     if(entry.read8 === this.empty_port_read8 || LOG_ALL_IO)
     {
@@ -487,7 +510,7 @@ IO.prototype.port_read8 = function(port_addr)
 
 IO.prototype.port_read16 = function(port_addr)
 {
-    var entry = this.ports[port_addr];
+    var entry = this.entry(port_addr);
 
     if(entry.read16 === this.empty_port_read16 || LOG_ALL_IO)
     {
@@ -533,20 +556,20 @@ IO.prototype.register_write_block = function(port_addr, device, fn)
 /** @return {number} the items moved, 0 when the port writes item by item */
 IO.prototype.port_write_block = function(port_addr, addr, count, size)
 {
-    const entry = this.ports[port_addr];
+    const entry = this.entry(port_addr);
     return entry.write_block ? entry.write_block.call(entry.device, addr, count, size) : 0;
 };
 
 /** @return {number} the items moved, 0 when the port reads item by item */
 IO.prototype.port_read_block = function(port_addr, addr, count, size)
 {
-    const entry = this.ports[port_addr];
+    const entry = this.entry(port_addr);
     return entry.read_block ? entry.read_block.call(entry.device, addr, count, size) : 0;
 };
 
 IO.prototype.port_read32 = function(port_addr)
 {
-    var entry = this.ports[port_addr];
+    var entry = this.entry(port_addr);
 
     if(entry.read32 === this.empty_port_read32 || LOG_ALL_IO)
     {
