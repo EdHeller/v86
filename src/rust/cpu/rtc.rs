@@ -73,6 +73,12 @@ fn rtc() -> &'static mut Rtc { unsafe { &mut RTC } }
 #[no_mangle]
 pub fn get_rtc_addr() -> u32 { &raw mut RTC as u32 }
 
+/// A CMOS byte, as the machine's setup writes it (no side effects: not the port)
+#[no_mangle]
+pub fn cmos_write(index: u32, value: u32) { rtc().cmos_data[index as usize & 127] = value as u8 }
+#[no_mangle]
+pub fn cmos_read(index: u32) -> u32 { rtc().cmos_data[index as usize & 127] as u32 }
+
 /// `date_now` is JavaScript's Date.now(), `now` its clock (microtick) at the same moment
 #[no_mangle]
 pub unsafe fn rtc_init(date_now: f64, now: f64) {

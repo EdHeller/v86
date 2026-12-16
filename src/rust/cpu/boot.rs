@@ -300,3 +300,84 @@ fn linux_boot_rom(real_mode_segment: u16, heap_end: u16) -> Vec<u8> {
     d[checksum_index] = 0u8.wrapping_sub(sum);
     d
 }
+
+// ── CMOS and the BIOS (were src/cpu.js's fill_cmos and load_bios) ──
+
+const CMOS_EQUIPMENT_INFO: u32 = 0x14;
+const CMOS_MEM_BASE_LOW: u32 = 0x15;
+const CMOS_MEM_BASE_HIGH: u32 = 0x16;
+const CMOS_MEM_OLD_EXT_LOW: u32 = 0x17;
+const CMOS_MEM_OLD_EXT_HIGH: u32 = 0x18;
+const CMOS_MEM_EXTMEM_LOW: u32 = 0x30;
+const CMOS_MEM_EXTMEM_HIGH: u32 = 0x31;
+const CMOS_MEM_EXTMEM2_LOW: u32 = 0x34;
+const CMOS_MEM_EXTMEM2_HIGH: u32 = 0x35;
+const CMOS_BIOS_BOOTFLAG1: u32 = 0x38;
+const CMOS_BIOS_BOOTFLAG2: u32 = 0x3d;
+const CMOS_MEM_HIGHMEM_LOW: u32 = 0x5b;
+const CMOS_MEM_HIGHMEM_MID: u32 = 0x5c;
+const CMOS_MEM_HIGHMEM_HIGH: u32 = 0x5d;
+const CMOS_BIOS_SMP_COUNT: u32 = 0x5f;
+
+/// The CMOS bytes the BIOS reads: the boot order (SeaBIOS: nibbles 1 floppy, 2 hard disk, 3 CD, 4 BEV, the
+/// highest priority first; 0x123 CD first), the memory sizes, the equipment, the cores; fastboot skips the bochs
+/// BIOS's boot menu delay
+#[no_mangle]
+pub unsafe fn boot_fill_cmos(boot_order: u32, cores: u32, fastboot: bool) {
+    use crate::cpu::rtc::cmos_write;
+    // bootflag 1: high nibble the lowest priority; low nibble 1: no floppy signature check
+    cmos_write(CMOS_BIOS_BOOTFLAG1, 1 | boot_order >> 4 & 0xF0);
+    // bootflag 2: both nibbles, high and middle priority
+    cmos_write(CMOS_BIOS_BOOTFLAG2, boot_order & 0xFF);
+
+    // 640k or less if less memory is used
+    cmos_write(CMOS_MEM_BASE_LOW, 640 & 0xFF);
+    cmos_write(CMOS_MEM_BASE_HIGH, 640 >> 8);
+
+    let size = *memory_size;
+    let above_1m = if size >= 1 << 20 { ((size - (1 << 20)) >> 10).min(0xFFFF) } else { 0 }; // in k
+    cmos_write(CMOS_MEM_OLD_EXT_LOW, above_1m & 0xFF);
+    cmos_write(CMOS_MEM_OLD_EXT_HIGH, above_1m >> 8 & 0xFF);
+    cmos_write(CMOS_MEM_EXTMEM_LOW, above_1m & 0xFF);
+    cmos_write(CMOS_MEM_EXTMEM_HIGH, above_1m >> 8 & 0xFF);
+
+    let above_16m = if size >= 16 << 20 { ((size - (16 << 20)) >> 16).min(0xFFFF) } else { 0 }; // in 64k blocks
+    cmos_write(CMOS_MEM_EXTMEM2_LOW, above_16m & 0xFF);
+    cmos_write(CMOS_MEM_EXTMEM2_HIGH, above_16m >> 8 & 0xFF);
+
+    // memory above 4G (not supported by this emulator)
+    cmos_write(CMOS_MEM_HIGHMEM_LOW, 0);
+    cmos_write(CMOS_MEM_HIGHMEM_MID, 0);
+    cmos_write(CMOS_MEM_HIGHMEM_HIGH, 0);
+
+    cmos_write(CMOS_EQUIPMENT_INFO, 0x2F);
+    cmos_write(CMOS_BIOS_SMP_COUNT, cores.max(1) - 1);
+    if fastboot {
+        cmos_write(0x3f, 0x01);
+    }
+}
+
+/// SeaBIOS and the VGA BIOS into memory: the BIOS at the end of the first MB (and served at its alias below
+/// 4 GB), the VGA BIOS at 0xC0000 (older SeaBIOS) and at the VGA's PCI ROM address (src/rust/cpu/firmware_rom.rs)
+#[no_mangle]
+pub unsafe fn boot_load_bios(bios_ptr: u32, bios_len: u32, vga_ptr: u32, vga_len: u32) {
+    if bios_len == 0 {
+        dbg_log!("Warning: No BIOS");
+        return;
+    }
+    let bios = bytes(bios_ptr, bios_len);
+    dbg_assert!(bios.len() <= 0x100000);
+    std::ptr::copy_nonoverlapping(bios.as_ptr(), mem8.add(0x100000 - bios.len()), bios.len());
+
+    if vga_len > 0 {
+        let vga = bytes(vga_ptr, vga_len);
+        std::ptr::copy_nonoverlapping(vga.as_ptr(), mem8.add(0xC0000), vga.len());
+        let at = super::firmware_rom::firmware_vga_rom_buffer(vga_len) as *mut u8;
+        std::ptr::copy_nonoverlapping(vga.as_ptr(), at, vga.len());
+    }
+    else {
+        dbg_log!("Warning: No VGA BIOS");
+    }
+
+    super::firmware_rom::firmware_bios_alias();
+}

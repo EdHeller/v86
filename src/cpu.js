@@ -47,13 +47,7 @@ import { ParallelMachine } from "./parallel/machine.js";
 
 import {
     RTC,
-    CMOS_EQUIPMENT_INFO, CMOS_BIOS_SMP_COUNT,
-    CMOS_MEM_HIGHMEM_HIGH, CMOS_MEM_HIGHMEM_MID, CMOS_MEM_HIGHMEM_LOW,
-    CMOS_DISK_DATA, CMOS_BIOS_DISKTRANSFLAG, CMOS_FLOPPY_DRIVE_TYPE,
-    BOOT_ORDER_CD_FIRST, CMOS_BIOS_BOOTFLAG1, CMOS_BIOS_BOOTFLAG2,
-    CMOS_MEM_BASE_LOW, CMOS_MEM_BASE_HIGH,
-    CMOS_MEM_OLD_EXT_LOW, CMOS_MEM_OLD_EXT_HIGH, CMOS_MEM_EXTMEM_LOW,
-    CMOS_MEM_EXTMEM_HIGH, CMOS_MEM_EXTMEM2_LOW, CMOS_MEM_EXTMEM2_HIGH
+    BOOT_ORDER_CD_FIRST
 } from "./rtc.js";
 
 
@@ -1910,57 +1904,8 @@ CPU.prototype.load_multiboot_option_rom = function(buffer, initrd, cmdline)
 
 CPU.prototype.fill_cmos = function(rtc, settings)
 {
-    var boot_order = settings.boot_order || BOOT_ORDER_CD_FIRST;
-
-    // Used by seabios to determine the boot order
-    //   Nibble
-    //   1: FloppyPrio
-    //   2: HDPrio
-    //   3: CDPrio
-    //   4: BEVPrio
-    // bootflag 1, high nibble, lowest priority
-    // Low nibble: Disable floppy signature check (1)
-    rtc.cmos_write(CMOS_BIOS_BOOTFLAG1 , 1 | boot_order >> 4 & 0xF0);
-
-    // bootflag 2, both nibbles, high and middle priority
-    rtc.cmos_write(CMOS_BIOS_BOOTFLAG2, boot_order & 0xFF);
-
-    // 640k or less if less memory is used
-    rtc.cmos_write(CMOS_MEM_BASE_LOW, 640 & 0xFF);
-    rtc.cmos_write(CMOS_MEM_BASE_HIGH, 640 >> 8);
-
-    var memory_above_1m = 0; // in k
-    if(this.memory_size[0] >= 1024 * 1024)
-    {
-        memory_above_1m = (this.memory_size[0] - 1024 * 1024) >> 10;
-        memory_above_1m = Math.min(memory_above_1m, 0xFFFF);
-    }
-
-    rtc.cmos_write(CMOS_MEM_OLD_EXT_LOW, memory_above_1m & 0xFF);
-    rtc.cmos_write(CMOS_MEM_OLD_EXT_HIGH, memory_above_1m >> 8 & 0xFF);
-    rtc.cmos_write(CMOS_MEM_EXTMEM_LOW, memory_above_1m & 0xFF);
-    rtc.cmos_write(CMOS_MEM_EXTMEM_HIGH, memory_above_1m >> 8 & 0xFF);
-
-    var memory_above_16m = 0; // in 64k blocks
-    if(this.memory_size[0] >= 16 * 1024 * 1024)
-    {
-        memory_above_16m = (this.memory_size[0] - 16 * 1024 * 1024) >> 16;
-        memory_above_16m = Math.min(memory_above_16m, 0xFFFF);
-    }
-    rtc.cmos_write(CMOS_MEM_EXTMEM2_LOW, memory_above_16m & 0xFF);
-    rtc.cmos_write(CMOS_MEM_EXTMEM2_HIGH, memory_above_16m >> 8 & 0xFF);
-
-    // memory above 4G (not supported by this emulator)
-    rtc.cmos_write(CMOS_MEM_HIGHMEM_LOW, 0);
-    rtc.cmos_write(CMOS_MEM_HIGHMEM_MID, 0);
-    rtc.cmos_write(CMOS_MEM_HIGHMEM_HIGH, 0);
-
-    rtc.cmos_write(CMOS_EQUIPMENT_INFO, 0x2F);
-
-    rtc.cmos_write(CMOS_BIOS_SMP_COUNT, (this.cpu_cores || 1) - 1);
-
-    // Used by bochs BIOS to skip the boot menu delay.
-    if(settings.fastboot) rtc.cmos_write(0x3f, 0x01);
+    // the boot order, memory sizes, equipment and cores: src/rust/cpu/boot.rs
+    this.wm.exports["boot_fill_cmos"](settings.boot_order || BOOT_ORDER_CD_FIRST, this.cpu_cores || 1, !!settings.fastboot);
 };
 
 CPU.prototype.load_bios = function()
@@ -1990,70 +1935,20 @@ CPU.prototype.load_bios = function()
 
     dbg_assert(bios instanceof ArrayBuffer);
 
-    // load bios
-    var data = new Uint8Array(bios),
-        start = 0x100000 - bios.byteLength;
-
-    this.write_blob(data, start);
-
-    if(vga_bios)
+    var vga_bios8 = vga_bios ? new Uint8Array(vga_bios) : new Uint8Array(0);
+    const adapter = settings_graphics_adapter_plugin(this);
+    if(vga_bios && adapter)
     {
-        dbg_assert(vga_bios instanceof ArrayBuffer);
-
-        // load vga bios
-        var vga_bios8 = new Uint8Array(vga_bios);
-        const adapter = settings_graphics_adapter_plugin(this);
-        if(adapter)
-        {
-            vga_bios8 = vga_bios8.slice();
-            patch_vga_bios_ids(vga_bios8, adapter["pci_vendor"], adapter["pci_device"]);
-        }
-
-        // older versions of seabios
-        this.write_blob(vga_bios8, 0xC0000);
-
-        // newer versions of seabios (needs to match pci rom address, see vga.js); the core serves the reads
-        // (src/rust/cpu/firmware_rom.rs), this is the range's entry and the fallback
-        {
-            const at = this.wm.exports["firmware_vga_rom_buffer"](vga_bios8.length) >>> 0;
-            new Uint8Array(this.wasm_memory.buffer, at, vga_bios8.length).set(vga_bios8);
-        }
-        this.io.mmap_register(0xFEB00000, 0x100000,
-            function(addr)
-            {
-                addr = (addr - 0xFEB00000) | 0;
-                if(addr < vga_bios8.length)
-                {
-                    return vga_bios8[addr];
-                }
-                else
-                {
-                    return 0;
-                }
-            },
-            function(addr, value)
-            {
-                dbg_assert(false, "Unexpected write to VGA rom");
-            });
-    }
-    else
-    {
-        dbg_log("Warning: No VGA BIOS");
+        vga_bios8 = vga_bios8.slice();
+        patch_vga_bios_ids(vga_bios8, adapter["pci_vendor"], adapter["pci_device"]);
     }
 
-    // seabios expects the bios to be mapped to 0xFFF00000 also (served by the core: src/rust/cpu/firmware_rom.rs)
-    this.wm.exports["firmware_bios_alias"]();
-    this.io.mmap_register(0xFFF00000, 0x100000,
-        function(addr)
-        {
-            addr &= 0xFFFFF;
-            return this.mem8[addr];
-        }.bind(this),
-        function(addr, value)
-        {
-            addr &= 0xFFFFF;
-            this.mem8[addr] = value;
-        }.bind(this));
+    // into memory, the VGA ROM and the BIOS alias served by the core: src/rust/cpu/boot.rs
+    const bios8 = new Uint8Array(bios);
+    const bios_at = this.bytes_to_core(bios8), vga_at = this.bytes_to_core(vga_bios8);
+    this.wm.exports["boot_load_bios"](bios_at, bios8.length, vga_at, vga_bios8.length);
+    this.wm.exports["v86_free"](bios_at);
+    this.wm.exports["v86_free"](vga_at);
 };
 
 CPU.prototype.codegen_finalize = function(wasm_table_index, start, state_flags, ptr, len)

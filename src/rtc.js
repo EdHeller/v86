@@ -142,7 +142,7 @@ RTC.prototype.timer = function(time, legacy_mode)
 RTC.prototype.cmos_read = function(index)
 {
     dbg_assert(index < 128);
-    return this.fields().cmos_data[index];
+    return this.cpu.wm.exports["cmos_read"](index);
 };
 
 /**
@@ -152,5 +152,5 @@ RTC.prototype.cmos_read = function(index)
 RTC.prototype.cmos_write = function(index, value)
 {
     dbg_assert(index < 128);
-    this.fields().cmos_data[index] = value;
+    this.cpu.wm.exports["cmos_write"](index, value);
 };
