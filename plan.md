@@ -682,3 +682,12 @@ Progress (branch `Vibe-Claude-rust-only`):
   linux4.iso, msdos622, freedos722, windows101, TinyCore-11.0); Closure Compiler from npm
   (google-closure-compiler-java@20210601.0.0: Maven Central answered 429). Hourly scheduled continuation set up
   for the night (2026-12-16).
+- 2026-12-16 dab0ccd6 the parallel ports into the core (src/rust/cpu/lpt.rs; events parallel<n>-data-output and
+  -control-output). Next (for the hourly continuations): pci.js and io.js go together. Every device registers its
+  PCI function through pci.js (register_device with pci_bars objects whose JS callbacks run when the firmware
+  moves an I/O BAR: set_io_bars rewires the device's port handlers in io.js), raise_irq/lower_irq route through
+  it, update_pam remaps the BIOS shadow, Q35 replaces the i440FX bridges. Plan: a device registry in the core
+  (config space, BARs with the device's port range owner id, IRQ pin) and a port table in the core whose entries
+  are "core device n" or "JavaScript handler n"; BAR moves update that table; JS devices register their ports
+  as before through io.js until each of them moves. Then ACPI's hotplug registers (0xAE00-0xAE0C) and its PM
+  block move follow it, and the remaining device wrappers (vmware, sb16, dma, vga's side) shrink to snapshots.
