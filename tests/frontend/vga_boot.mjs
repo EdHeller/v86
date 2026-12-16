@@ -3,6 +3,7 @@
 // a command typed on the keyboard (PS/2 scan codes) runs, its output is read back from the screen.
 // Needs build/frontend/v86_front.js (make build/frontend/v86_front.js) and build/v86.wasm.
 import fs from "node:fs";
+import timers from "node:timers";
 import url from "node:url";
 const ROOT = url.fileURLToPath(new URL("../../", import.meta.url));
 const front = await import(ROOT + "build/frontend/v86_front.js");
@@ -39,7 +40,7 @@ while(Date.now() < deadline)
         process.exit(0);
     }
     if(wait > 0) await new Promise(r => setTimeout(r, Math.min(wait, 10)));
-    else await new Promise(r => setImmediate(r));
+    else await new Promise(r => timers.setImmediate(r));
 }
 console.log("FAIL (graphical " + machine.screen_graphical() + ", size " + machine.screen_size() + ")\n" + screen());
 process.exit(1);

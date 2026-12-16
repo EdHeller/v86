@@ -2,6 +2,7 @@
 // The front end in Rust (src/frontend, build/frontend/v86_front.js): the core instantiated and driven from Rust
 // boots buildroot to its shell on COM1 and runs a command there. JIT=0 runs without the JIT.
 import fs from "node:fs";
+import timers from "node:timers";
 import url from "node:url";
 const ROOT = url.fileURLToPath(new URL("../../", import.meta.url));
 const front = await import(ROOT + "build/frontend/v86_front.js");
@@ -36,7 +37,7 @@ while(Date.now() < deadline)
     }
     // (a turn of the event loop either way: the JIT's modules are compiled asynchronously)
     if(wait > 0) await new Promise(r => setTimeout(r, Math.min(wait, 10)));
-    else await new Promise(r => setImmediate(r));
+    else await new Promise(r => timers.setImmediate(r));
 }
 console.log("FAIL: no shell\n" + serial.slice(-1500));
 process.exit(1);

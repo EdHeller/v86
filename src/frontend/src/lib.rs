@@ -14,6 +14,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
 mod floppy;
+mod input;
 mod screen;
 
 /// src/const.js WASM_TABLE_SIZE and WASM_TABLE_OFFSET: the JIT's modules go into the table from the offset
@@ -109,6 +110,9 @@ pub struct Machine {
     serial: Vec<u8>,
     /// the screen as the core's VGA last reported it: graphical, and columns and rows (text) or width and height
     display: screen::Display,
+    /// the keys pressed (scan codes) and whether the mouse controller has the rest of a movement to send
+    keys_down: Vec<u16>,
+    mouse_pending: bool,
 }
 
 #[wasm_bindgen]
@@ -153,7 +157,7 @@ impl Machine {
             bios: bytes("bios"), vga_bios: bytes("vga_bios"),
             floppies: RefCell::new([Vec::new(), Vec::new()]) });
 
-        let mut machine = Machine { core: shared, _imports: closures, serial: Vec::new(), display: screen::Display::new() };
+        let mut machine = Machine { core: shared, _imports: closures, serial: Vec::new(), display: screen::Display::new(), keys_down: Vec::new(), mouse_pending: false };
         machine.setup(&config)?;
         Ok(machine)
     }
@@ -164,6 +168,7 @@ impl Machine {
         let t = self.call("main_loop", &[]).as_f64().unwrap_or(0.0);
         self.drain_serial();
         self.sync_screen();
+        self.flush_mouse();
         t
     }
 
@@ -198,6 +203,11 @@ impl Machine {
         for &b in bytes {
             self.call("uart_receive", &[num(0.0), num(b as f64)]);
         }
+    }
+
+    /// A reset, as the machine's reset button (src/cpu.js reboot_internal)
+    pub fn reset(&self) {
+        self.core.borrow().as_ref().unwrap().reboot();
     }
 
     /// The core's memory (WebAssembly.Memory), for tests and debugging

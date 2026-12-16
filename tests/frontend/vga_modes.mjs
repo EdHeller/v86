@@ -4,6 +4,7 @@
 // end (render_frame) and compared pixel by pixel with tools/profile/vga_reference.mjs, the drawing as src/vga.js had
 // it in JavaScript. Needs nasm, build/frontend/v86_front.js and build/v86.wasm.
 import fs from "node:fs";
+import timers from "node:timers";
 import os from "node:os";
 import path from "node:path";
 import url from "node:url";
@@ -119,7 +120,7 @@ while(Date.now() - t0 < 120000 && seen.length < 7)
         }
     }
     if(wait > 0) await new Promise(r => setTimeout(r, Math.min(wait, 10)));
-    else await new Promise(r => setImmediate(r));
+    else await new Promise(r => timers.setImmediate(r));
 }
 if(seen.length < 7) { console.log("FAIL: marks seen: " + JSON.stringify(seen) + ", serial " + JSON.stringify(serial.slice(-200))); process.exit(1); }
 console.log(ok ? "ok: every mode drawn as the reference" : "FAIL: pixels differ");

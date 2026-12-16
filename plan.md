@@ -1000,3 +1000,11 @@ Progress (branch `Vibe-Claude-rust-only`):
   the vga_modes.asm floppy (13h, 04h, 12h, 0Dh, 06h, VBE 0x101, 12h panned with a split screen) drawn and laid out
   as tools/profile/vga_reference.mjs and putImageData would: 0 pixels differ in all seven, with and without the
   JIT. Only the front end changed (the core as in the last tested commit); serial_boot and vga_boot pass.
+- 2026-12-16 The Rust front end's input and page: src/frontend/src/input.rs (key_event by KeyboardEvent.code with
+  src/browser/keyboard.js's table, release_keys, mouse_move / mouse_buttons / mouse_wheel into the core's PS/2
+  mouse, the rest of large movements flushed after each slice), Machine.reset. rust.html: the page (Start, Pause,
+  Reset, Ctrl+Alt+Del; the text screen or a canvas from render_frame; the browser's key, mouse and wheel events
+  passed on; zero-wait slices scheduled through a MessageChannel, not setTimeout's 4 ms clamp).
+  tests/frontend/page.mjs: rust.html in headless Chromium boots buildroot to the shell on its screen in 3.0 s and
+  runs a command typed with key events. The page's canvas checked with the VGA modes floppy (mode 12h).
+  Only the front end changed. Next (task #5): disks (IDE/CD-ROM images), network, then index.html/vm.html on it.

@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>v86 in Rust</title>
+<!--
+    The Rust front end (src/frontend, build/frontend/v86_front.js: make build/frontend/v86_front.js) with the core
+    (build/v86.wasm). The machine, its screen and its input are Rust; this page only passes the browser's events
+    and the buttons on to it, and puts what it draws on the screen.
+    Query: ?bzimage=images/buildroot-bzimage68.bin&cmdline=...&fda=...&memory=128 (MB)&serial=1 (the console on COM1)
+-->
+<style>
+    :root { --bg: #fff; --fg: #111; --muted: #666; --screen: #000; --screen-fg: #ccc; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #111; --fg: #eee; --muted: #999; } }
+    body { background: var(--bg); color: var(--fg); font: 14px system-ui, sans-serif; margin: 16px; }
+    #controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; align-items: center; }
+    #status { color: var(--muted); }
+    #screen { background: var(--screen); display: inline-block; max-width: 100%; overflow: auto; }
+    #text { color: var(--screen-fg); font: 16px/1 monospace; margin: 0; padding: 4px; white-space: pre; }
+    #canvas { display: none; image-rendering: pixelated; max-width: 100%; }
+    #serial { font: 13px monospace; white-space: pre-wrap; max-height: 300px; overflow: auto; }
+</style>
+</head>
+<body>
+<div id="controls">
+    <button id="start">Start</button>
+    <button id="pause" disabled>Pause</button>
+    <button id="reset" disabled>Reset</button>
+    <button id="ctrl_alt_del" disabled>Ctrl+Alt+Del</button>
+    <span id="status">Not started</span>
+</div>
+<div id="screen" tabindex="0"><pre id="text"></pre><canvas id="canvas"></canvas></div>
+<pre id="serial"></pre>
+<script type="module">
+import init, { Machine } from "./build/frontend/v86_front.js";
+
+const query = new URLSearchParams(location.search);
+const $ = id => document.getElementById(id);
+const bytes = async path => path ? new Uint8Array(await (await fetch(path)).arrayBuffer()) : undefined;
+let machine = null, running = false, timer = 0;
+
+async function start()
+{
+    $("start").disabled = true;
+    $("status").textContent = "Loading…";
+    await init();
+    machine = await Machine.create(await bytes("build/v86.wasm"), {
+        memory_size: (+query.get("memory") || 128) << 20,
+        bios: await bytes("bios/seabios.bin"),
+        vga_bios: await bytes("bios/vgabios.bin"),
+        bzimage: await bytes(query.get("bzimage") || (query.get("fda") ? "" : "images/buildroot-bzimage68.bin")),
+        fda: await bytes(query.get("fda")),
+        cmdline: query.get("cmdline") ?? ((query.get("serial") ? "console=ttyS0 " : "") + "tsc=reliable mitigations=off random.trust_cpu=on"),
+    });
+    window.machine = machine;
+    for(const id of ["pause", "reset", "ctrl_alt_del"]) $(id).disabled = false;
+    $("screen").focus();
+    resume();
+    requestAnimationFrame(draw);
+}
+
+function run()
+{
+    timer = 0;
+    if(!running) return;
+    const wait = machine.run_slice();
+    const serial = machine.take_serial();
+    if(serial.length) $("serial").textContent += new TextDecoder().decode(serial);
+    // (another slice at once, after the browser's other work: a message, which setTimeout's 4 ms clamp does not
+    // delay; or when the machine wants to run again)
+    if(wait > 0) timer = setTimeout(run, Math.min(wait, 10));
+    else { timer = -1; channel.port2.postMessage(0); }
+}
+const channel = new MessageChannel();
+channel.port1.onmessage = run;
+
+function resume() { running = true; $("pause").textContent = "Pause"; $("status").textContent = "Running"; if(!timer) run(); }
+function pause() { running = false; $("pause").textContent = "Resume"; $("status").textContent = "Paused"; }
+
+const context = $("canvas").getContext("2d");
+function draw()
+{
+    requestAnimationFrame(draw);
+    const graphical = machine.screen_graphical();
+    $("text").style.display = graphical ? "none" : "block";
+    $("canvas").style.display = graphical ? "block" : "none";
+    if(graphical)
+    {
+        const [width, height] = machine.screen_size();
+        const frame = machine.render_frame();
+        if(!frame.length) return;
+        if($("canvas").width !== width || $("canvas").height !== height) { $("canvas").width = width; $("canvas").height = height; }
+        context.putImageData(new ImageData(new Uint8ClampedArray(frame.buffer), width, height), 0, 0);
+    }
+    else
+    {
+        $("text").textContent = machine.screen_text().join("\n");
+    }
+}
+
+$("start").onclick = start;
+$("pause").onclick = () => running ? pause() : resume();
+$("reset").onclick = () => machine.reset();
+$("ctrl_alt_del").onclick = () => { for(const [code, down] of [["ControlLeft", 1], ["AltLeft", 1], ["Delete", 1], ["Delete", 0], ["AltLeft", 0], ["ControlLeft", 0]]) machine.key_event(code, !!down); };
+
+// the browser's input, passed on
+const screen = $("screen");
+screen.addEventListener("keydown", e => { if(machine && machine.key_event(e.code, true)) e.preventDefault(); });
+screen.addEventListener("keyup", e => { if(machine && machine.key_event(e.code, false)) e.preventDefault(); });
+screen.addEventListener("blur", () => machine && machine.release_keys());
+screen.addEventListener("click", () => { if(machine && machine.screen_graphical() && screen.requestPointerLock) screen.requestPointerLock(); });
+document.addEventListener("mousemove", e => { if(machine && document.pointerLockElement === screen) machine.mouse_move(e.movementX, -e.movementY); });
+const buttons = e => machine && document.pointerLockElement === screen && machine.mouse_buttons(!!(e.buttons & 1), !!(e.buttons & 4), !!(e.buttons & 2));
+document.addEventListener("mousedown", buttons);
+document.addEventListener("mouseup", buttons);
+screen.addEventListener("wheel", e => { if(machine && document.pointerLockElement === screen) { machine.mouse_wheel(-Math.sign(e.deltaY), 0); e.preventDefault(); } }, { passive: false });
+
+if(query.get("autostart")) start();
+</script>
+</body>
+</html>
