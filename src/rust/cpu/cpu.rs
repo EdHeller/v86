@@ -5222,6 +5222,7 @@ pub fn io_port_read8(port: i32) -> i32 {
             _ if super::dma::serves_read(port) => super::dma::dma_port_read(port),
             _ if super::acpi::serves(port, 8) => super::acpi::acpi_port_read(port, 8),
             _ if super::rtc::serves_read(port) => super::rtc::rtc_port_read(port),
+            _ if super::lpt::serves(port) => super::lpt::lpt_port_read(port, 8),
             _ if super::ports::serves_92(port) => super::ports::port92_read(),
             _ if !super::ports::handled(port, super::ports::READ8) => 0xFF,
             _ => {
@@ -5276,6 +5277,9 @@ pub fn io_port_read16(port: i32) -> i32 {
         }
         if super::ide::core_serves(port, 16) {
             return super::ide::ide_core_read(port, 16);
+        }
+        if super::lpt::serves(port) {
+            return super::lpt::lpt_port_read(port, 16);
         }
         if !super::ports::handled(port, super::ports::READ16) {
             return 0xFFFF;
@@ -5334,6 +5338,7 @@ pub fn io_port_write8(port: i32, value: i32) {
                 handle_irqs()
             },
             _ if super::pit::serves_write(port, value) => super::pit::pit_port_write(port, value),
+            _ if super::lpt::serves(port) => super::lpt::lpt_port_write(port, 8, value),
             _ if super::vga_legacy::ports_serve(port, 8, value, true) => super::vga_legacy::vga_port_write(port, 8, value),
             _ if super::uhci::serves(port) => super::uhci::uhci_port_write(port, 8, value),
             _ if super::virtio_pci::serves(port) => super::virtio_pci::port_write(port, 8, value),
@@ -5362,6 +5367,9 @@ pub fn io_port_write16(port: i32, value: i32) {
     unsafe {
         if super::boot::ports_served(port) {
             return super::boot::fw_cfg_select_item(value as u16);
+        }
+        if super::lpt::serves(port) {
+            return super::lpt::lpt_port_write(port, 16, value);
         }
         if super::acpi::serves(port, 16) {
             return super::acpi::acpi_port_write(port, 16, value);

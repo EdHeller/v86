@@ -2,23 +2,16 @@
 import { CPU } from "./cpu.js";
 import { BusConnector } from "./bus.js";
 
-import { dbg_assert } from "./log.js";
-
-const DATA_PORT = 0;
-const STATUS_PORT = 1;
-const CONTROL_PORT = 2;
-
-const STATUS_ERROR = 0x08;
-const STATUS_SELECT = 0x10;
-const STATUS_ACK = 0x40;
-const STATUS_NOT_BUSY = 0x80;
-
-const CONTROL_IRQ_ENABLE = 0x10;
-const CONTROL_MASK = 0x1F;
-const STATUS_IDLE = STATUS_NOT_BUSY | STATUS_ACK | STATUS_SELECT | STATUS_ERROR;
+// struct Lpt in src/rust/cpu/lpt.rs: present, base, irq, data, status, control, status_latched (32-bit words)
+const F_DATA = 3, F_STATUS = 4, F_CONTROL = 5, F_STATUS_LATCHED = 6;
+/** status_latched holds no value */
+const NOT_LATCHED = 0x100;
 
 /**
- * Parallel port.
+ * Parallel port. The device is in the core (src/rust/cpu/lpt.rs), which answers its ports and reports what the
+ * guest writes to the data and control registers as events (parallel<n>-data-output, -control-output). Here: the
+ * peripheral's status lines (parallel<n>-status-input), the ports when they are reached through JavaScript, and
+ * the snapshot format.
  *
  * @constructor
  *
@@ -32,144 +25,42 @@ export function ParallelPort(cpu, port, irq, lpt, bus)
 {
     /** @const */
     this.cpu = cpu;
-
     /** @const */
     this.bus = bus;
-
-    this.data = 0;
-    this.status = STATUS_IDLE;
-    this.control = 0;
-    this.status_latched = undefined;
-    this.irq = irq;
     this.lpt = lpt;
 
-    this.data_output_event = "parallel" + this.lpt + "-data-output";
-    this.control_output_event = "parallel" + this.lpt + "-control-output";
-    this.status_input_event = "parallel" + this.lpt + "-status-input";
+    cpu.wm.exports["lpt_init"](lpt, port, irq);
+
+    this.bus.register("parallel" + lpt + "-status-input", function(value)
+    {
+        cpu.wm.exports["lpt_set_status"](lpt, value & 0xFF);
+    }, this);
 
     const io = cpu.io;
-
-    this.bus.register(this.status_input_event, this.set_status, this);
-
-    io.register_read(port + DATA_PORT, this, this.read_data, this.read_data_status);
-    io.register_read(port + STATUS_PORT, this, this.read_status, this.read_status_control);
-    io.register_read(port + CONTROL_PORT, this, this.read_control);
-
-    io.register_write(port + DATA_PORT, this, this.write_data, this.write_data_status);
-    io.register_write(port + STATUS_PORT, this, this.write_status, this.write_status_control);
-    io.register_write(port + CONTROL_PORT, this, this.write_control);
+    const read = bits => p => cpu.wm.exports["lpt_port_read"](p, bits);
+    const write = bits => (p, value) => { cpu.wm.exports["lpt_port_write"](p, bits, value); };
+    for(let reg = 0; reg < 3; reg++)
+    {
+        const p = port + reg;
+        io.register_read(p, this, () => read(8)(p), () => read(16)(p));
+        io.register_write(p, this, value => write(8)(p, value), value => write(16)(p, value));
+    }
 }
 
-ParallelPort.prototype.read_data = function()
+/** @return {!Uint32Array} the device's fields in the core's memory */
+ParallelPort.prototype.fields = function()
 {
-    return this.data;
-};
-
-ParallelPort.prototype.read_data_status = function()
-{
-    return this.read_data() | this.read_status() << 8;
-};
-
-ParallelPort.prototype.read_status_control = function()
-{
-    return this.read_status() | this.read_control() << 8;
-};
-
-ParallelPort.prototype.read_control = function()
-{
-    return this.control;
-};
-
-ParallelPort.prototype.write_data = function(value)
-{
-    dbg_assert(value >= 0 && value <= 0xFF);
-
-    this.data = value & 0xFF;
-    this.bus.send(this.data_output_event, this.data);
-};
-
-ParallelPort.prototype.write_data_status = function(value)
-{
-    dbg_assert(value >= 0 && value <= 0xFFFF);
-
-    this.write_data(value & 0xFF);
-    this.write_status(value >> 8 & 0xFF);
-};
-
-ParallelPort.prototype.write_status = function(value)
-{
-    dbg_assert(value >= 0 && value <= 0xFF);
-    /* no-op, status driven by peripheral side */
-};
-
-ParallelPort.prototype.write_status_control = function(value)
-{
-    dbg_assert(value >= 0 && value <= 0xFFFF);
-
-    this.write_status(value & 0xFF);
-    this.write_control(value >> 8 & 0xFF);
-};
-
-ParallelPort.prototype.set_status = function(value)
-{
-    dbg_assert(value >= 0 && value <= 0xFF);
-
-    const status_next = value & 0xFF;
-    const ack_prev = this.status & STATUS_ACK;
-    const ack_next = status_next & STATUS_ACK;
-
-    this.status = status_next;
-
-    const ack_fell = ack_prev && !ack_next;
-    if(ack_fell)
-    {
-        /*
-           Both seabios and Boch's BIOS send data by latching
-           the data lines, pulsing the strobe line, and then
-           polling the status register until ACK goes low.
-
-           A typical ACK low pulse is 5-10us.
-
-           v86 doesn't have a precise scheduler for devices to pulse lines.
-           The hack here is to let the peripheral go as fast as it
-           wants, and latch ACK drops so the BIOS can detect them.
-         */
-        this.status_latched = status_next;
-        if(this.control & CONTROL_IRQ_ENABLE)
-        {
-            this.cpu.device_lower_irq(this.irq);
-            this.cpu.device_raise_irq(this.irq);
-        }
-    }
-};
-
-ParallelPort.prototype.read_status = function()
-{
-    if(this.status_latched !== undefined)
-    {
-        const status = this.status_latched;
-        this.status_latched = undefined;
-        return status;
-    }
-
-    return this.status;
-};
-
-ParallelPort.prototype.write_control = function(value)
-{
-    dbg_assert(value >= 0 && value <= 0xFF);
-
-    this.control = value & CONTROL_MASK;
-    this.bus.send(this.control_output_event, this.control);
+    return new Uint32Array(this.cpu.wasm_memory.buffer, this.cpu.wm.exports["get_lpt_addr"](this.lpt) >>> 0, 7);
 };
 
 ParallelPort.prototype.get_state = function()
 {
+    const f = this.fields();
     return [
-        this.data,
-        this.status,
-        this.control,
-        this.status_latched,
+        f[F_DATA],
+        f[F_STATUS],
+        f[F_CONTROL],
+        f[F_STATUS_LATCHED] === NOT_LATCHED ? undefined : f[F_STATUS_LATCHED],
     ];
 };
 
@@ -179,9 +70,9 @@ ParallelPort.prototype.set_state = function(state)
     {
         return;
     }
-
-    this.data = state[0];
-    this.status = state[1];
-    this.control = state[2];
-    this.status_latched = state[3];
+    const f = this.fields();
+    f[F_DATA] = state[0];
+    f[F_STATUS] = state[1];
+    f[F_CONTROL] = state[2];
+    f[F_STATUS_LATCHED] = state[3] === undefined ? NOT_LATCHED : state[3];
 };

@@ -2207,6 +2207,8 @@ CPU.prototype.drain_core_events = function()
             case 4: this.bus.send("serial" + a + "-data-terminal-ready-output", !!b); break;
             case 5: this.bus.send("serial" + a + "-request-to-send-output", !!b); break;
             case 6: this.bus.send("mouse-enable", true); break;
+            case 7: this.bus.send("parallel" + a + "-data-output", b); break;
+            case 8: this.bus.send("parallel" + a + "-control-output", b); break;
             default: dbg_assert(false, "unknown core event " + kind);
         }
     }

@@ -14,6 +14,10 @@ pub const SERIAL_DTR: u32 = 4;
 pub const SERIAL_RTS: u32 = 5;
 /// The guest turned the PS/2 mouse on (the host may start capturing the pointer)
 pub const MOUSE_ENABLE: u32 = 6;
+/// A parallel port's data register written: the port (0, 1) and the byte
+pub const PARALLEL_DATA: u32 = 7;
+/// ... its control register: the port and the value
+pub const PARALLEL_CONTROL: u32 = 8;
 
 #[repr(C)]
 #[derive(Copy, Clone)]
