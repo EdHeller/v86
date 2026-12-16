@@ -2,10 +2,11 @@
 // auto-initialised DMA playback of 8- and 16-bit, signed and unsigned, mono and stereo samples, direct DAC writes),
 // the mixer, the OPL FM ports (accepted and ignored, as before), the MPU-401's UART reset, the IRQ and DMA
 // configuration. The speaker pulls (sb16_dac_request) and takes the samples converted here (sb16_dac_take); what the
-// bus has to know (rates, volumes, the DAC on and off) goes through js::sb16_event. sb16.js keeps the bus wiring, the
-// DMA unmask listener and the snapshot format (STATE's fields).
+// bus has to know (rates, volumes, the DAC on and off) goes out as events (src/rust/cpu/events.rs, SB16_BASE + EV_*).
+// A DMA channel being unmasked reaches it from src/rust/cpu/dma.rs. sb16.js keeps the bus wiring and the snapshot
+// format (STATE's fields).
 
-use crate::cpu::cpu::{device_lower_irq, device_raise_irq, js};
+use crate::cpu::cpu::{device_lower_irq, device_raise_irq};
 
 const DSP_COPYRIGHT: &[u8] = b"COPYRIGHT (C) CREATIVE TECHNOLOGY LTD, 1992.";
 const DSP_NO_COMMAND: i32 = 0;
@@ -16,7 +17,7 @@ const SB_DMA_BLOCK_SAMPLES: i32 = 1024;
 const SB_IRQ_8BIT: usize = 1;
 const SB_IRQ_16BIT: usize = 2;
 
-// what js::sb16_event tells the bus
+// what its events tell the bus (as SB16_BASE + these)
 pub const EV_RATE: i32 = 0;
 pub const EV_DAC_ENABLE: i32 = 1;
 pub const EV_DAC_DISABLE: i32 = 2;
@@ -169,7 +170,9 @@ fn sb() -> &'static mut Sb16 {
 fn audio_normalize(value: f64, amplitude: f64, offset: f64) -> f32 { (value / amplitude + offset).clamp(-1.0, 1.0) as f32 }
 
 impl Sb16 {
-    unsafe fn event(&self, kind: i32, a: f64, b: i32, c: i32) { js::sb16_event(kind, a, b, c) }
+    unsafe fn event(&self, kind: i32, a: f64, b: i32, c: i32) {
+        super::events::push3(super::events::SB16_BASE + kind as u32, a, b, c)
+    }
 
     unsafe fn raise_irq(&mut self, ty: usize) {
         self.s.irq_triggered[ty] = 1;
@@ -754,10 +757,12 @@ pub unsafe fn sb16_dac_take() -> i32 {
 #[no_mangle]
 pub unsafe fn sb16_dac_samples() -> u32 { sb().taken.as_ptr() as u32 }
 
+#[allow(static_mut_refs)]
+pub unsafe fn present() -> bool { SB16.as_ref().map_or(false, |s| s.s.present != 0) }
+
 #[inline]
 pub unsafe fn serves(port: i32) -> bool {
-    #[allow(static_mut_refs)]
-    let present = SB16.as_ref().map_or(false, |s| s.s.present != 0);
+    let present = present();
     present && !super::parallel::WORKER && ((0x220..=0x22F).contains(&port) || port == 0x388 || port == 0x389 || port == 0x330 || port == 0x331)
 }
 

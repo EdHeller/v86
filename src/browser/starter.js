@@ -94,7 +94,6 @@ export function V86(options)
         "virtio_event": function(device, kind, value) { cpu.virtio_core_devices[device].core_event(kind, value); },
         "virtio_config": function(device, offset, size, write, value) { return cpu.virtio_core_devices[device].core_config(offset, size, !!write, value); },
         "virtio_blk_io": function(device, id, write, offset, length) { cpu.virtio_core_devices[device].model.core_io(id, !!write, offset, length); },
-        "sb16_event": function(kind, a, b, c) { cpu.devices.sb16.core_event(kind, a, b, c); },
         "hda_event": function(kind, a) { cpu.hda_event(kind, a); },
         "ide_read": function(channel, drive, id, start, length) { cpu.devices.ide.drive(channel, drive).core_read(id, start, length); },
         "ide_write": function(channel, drive, id, start, data, length, notify) {

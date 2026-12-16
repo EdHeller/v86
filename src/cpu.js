@@ -2194,11 +2194,13 @@ CPU.prototype.drain_core_events = function()
     const x = this.wm.exports;
     const count = x["events_count"]();
     if(!count) return;
-    const events = new Int32Array(this.wasm_memory.buffer, x["events_ptr"]() >>> 0, 3 * count).slice();
+    // 24 bytes each: kind, b, c (32-bit), padding, a (a double)
+    const bytes = new Uint8Array(this.wasm_memory.buffer, x["events_ptr"]() >>> 0, 24 * count).slice();
     x["events_clear"]();
-    for(let i = 0; i < events.length; i += 3)
+    const words = new Int32Array(bytes.buffer), doubles = new Float64Array(bytes.buffer);
+    for(let i = 0; i < count; i++)
     {
-        const kind = events[i], a = events[i + 1], b = events[i + 2];
+        const kind = words[6 * i], b = words[6 * i + 1], c = words[6 * i + 2], a = doubles[3 * i + 2];
         switch(kind)
         {
             case 1: this.bus.send("pcspeaker-enable"); break;
@@ -2218,7 +2220,13 @@ CPU.prototype.drain_core_events = function()
                 this.bus.send("vmware-clipboard-guest", text);
                 break;
             }
-            default: dbg_assert(false, "unknown core event " + kind);
+            default:
+                if(kind >= 11 && kind <= 19 && this.devices.sb16)
+                {
+                    this.devices.sb16.core_event(kind - 11, a, b, c);
+                    break;
+                }
+                dbg_assert(false, "unknown core event " + kind);
         }
     }
 };

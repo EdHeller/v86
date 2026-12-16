@@ -104,6 +104,8 @@ DMA.prototype.set_state = function(state)
 
 DMA.prototype.on_unmask = function(fn, this_value)
 {
+    // (the mask registers then come through here: the listener hears about an unmasked channel at once)
+    this.cpu.wm.exports["dma_set_js_unmask_listeners"](true);
     this.unmask_listeners.push({
         fn: fn,
         this_value: this_value,

@@ -60,7 +60,7 @@ export function SB16(cpu, bus)
     }
 
     bus.send("dac-tell-sampling-rate", 22050);
-    cpu.devices.sb16 = this; // (the core's events during sb16_init find it)
+    cpu.devices.sb16 = this; // (the core's events, CPU.prototype.drain_core_events, find it)
     exports["sb16_init"]();
 
     // the ports, when reached through JavaScript (the core answers them directly)
@@ -72,7 +72,7 @@ export function SB16(cpu, bus)
         io.register_write(port, this, value => exports["sb16_port_write"](port, value));
     }
 
-    cpu.devices.dma.on_unmask(channel => exports["sb16_dma_unmask"](channel), this);
+    // (a DMA channel being unmasked reaches the SB16 in the core: src/rust/cpu/dma.rs)
 
     bus.register("dac-request-data", function()
     {

@@ -143,6 +143,7 @@ pub unsafe fn dma_port_read(port: i32) -> i32 {
 pub unsafe fn dma_port_write(port: i32, value: i32) {
     let d = dma();
     let data_byte = value as u8;
+    let mask_before = d.channel_mask;
     match decode(port) {
         Some(Reg::Addr(c)) => {
             d.channel_addr[c] = d.flipflop_get(d.channel_addr[c], data_byte, false);
@@ -165,10 +166,23 @@ pub unsafe fn dma_port_write(port: i32, value: i32) {
         Some(Reg::FlipFlop) => d.lsb_msb_flipflop = 0,
         None => {},
     }
+    // a channel unmasked: the devices in the core listening (the SB16's DMA playback starts)
+    for channel in 0..8 {
+        if mask_before[channel] != d.channel_mask[channel] && d.channel_mask[channel] == 0 && super::sb16::present() {
+            super::sb16::sb16_dma_unmask(channel as i32);
+        }
+    }
 }
 
-/// Whether the core answers this port itself (not in a vCPU worker: the machine's instance has the devices). The mask registers are written through
-/// JavaScript: devices there listen for a channel being unmasked
+/// Devices in JavaScript listen for a channel being unmasked (device plugins): the mask registers are then written
+/// through dma.js, which tells them at once
+static mut JS_UNMASK_LISTENERS: bool = false;
+
+#[no_mangle]
+pub unsafe fn dma_set_js_unmask_listeners(on: bool) { JS_UNMASK_LISTENERS = on; }
+
+/// Whether the core answers this port itself (not in a vCPU worker: the machine's instance has the devices). The mask
+/// registers go through JavaScript while devices there listen for a channel being unmasked
 #[inline]
 pub unsafe fn serves_read(port: i32) -> bool {
     (port < 0x10 || (0x81..=0x8F).contains(&port) || (0xC0..=0xDE).contains(&port) || (0x481..=0x48B).contains(&port))
@@ -181,7 +195,11 @@ pub unsafe fn serves_write(port: i32) -> bool {
     (port < 0x10 || (0x81..=0x8F).contains(&port) || (0xC0..=0xDE).contains(&port) || (0x481..=0x48B).contains(&port))
         && dma().present != 0
         && !super::parallel::WORKER
-        && matches!(decode(port), Some(Reg::Addr(_) | Reg::Count(_) | Reg::Page(_) | Reg::PageHi(_) | Reg::Mode(_) | Reg::FlipFlop))
+        && match decode(port) {
+            Some(Reg::Addr(_) | Reg::Count(_) | Reg::Page(_) | Reg::PageHi(_) | Reg::Mode(_) | Reg::FlipFlop) => true,
+            Some(Reg::SingleMask(_) | Reg::MultiMask(_)) => !JS_UNMASK_LISTENERS,
+            None => false,
+        }
 }
 
 
