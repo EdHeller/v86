@@ -2290,8 +2290,10 @@ CPU.prototype.create_usb_plugin = function(settings, bus)
     {
         throw new Error("usb.controller \"ehci\" is not supported yet (SeaBIOS hangs on its companion functions); use \"uhci\" or \"xhci\"");
     }
-    // PIIX3's function 2 of 00:01 (UHCI), 00:06.7 (EHCI with its companions), 00:14.0 (xHCI)
-    const pci_id = controller === "ehci" ? 0x06 << 3 | 7 : controller === "xhci" ? 0x14 << 3 : 0x01 << 3 | 2;
+    // UHCI: PIIX3's function 2 of 00:01 on i440FX, ICH9's 00:1d.0 on Q35 (where 00:01 has no function 0, so
+    // operating systems would not look at its function 2); 00:06.7 (EHCI with its companions), 00:14.0 (xHCI)
+    const uhci = this.machine_type === "q35" ? 0x1D << 3 : 0x01 << 3 | 2;
+    const pci_id = controller === "ehci" ? 0x06 << 3 | 7 : controller === "xhci" ? 0x14 << 3 : uhci;
     return new PluginDevice(this, USB_PLUGINS, registered_plugin(USB_PLUGINS, "usb"), pci_id, {
         "bus": {
             "register": (name, handler) => bus.register(name, handler, null),

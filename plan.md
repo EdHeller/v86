@@ -894,3 +894,7 @@ Progress (branch `Vibe-Claude-rust-only`):
   disk; a save/restore round trip with xHCI on both machines reads the disk again; suites passed. Already broken
   before this change (verified with the previous device_plugin.js): UHCI on Q35 (uhci_hcd never probes) and EHCI
   (not supported yet).
+- 2026-12-16 USB on Q35: UHCI now sits at ICH9's 00:1d.0 there (src/cpu.js). At PIIX3's 00:01.2 the function had
+  no function 0 beside it, so Linux never scanned it and uhci_hcd found nothing (the failure noted in the entry
+  above). Checked: tests/usb.mjs with UHCI on Q35 and i440FX (tablet input, the disk read), a save/restore round trip
+  on both, suites passed.
