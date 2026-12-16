@@ -807,3 +807,12 @@ Progress (branch `Vibe-Claude-rust-only`):
   reached; netdiff (9120 frames) still identical; tests/devices/fetch_network.js and fetch_network_post.js pass;
   buildroot over ne2k: DHCP, pings, wget through the fetch adapter, 200 KB posted and 300 KB answered, as on
   Vibe-Claude-rust; suites passed. Not run: wisp (no server here).
+- 2026-12-16 9p/filesystem, first slice: the POSIX record locks are the core's (src/rust/fs_lock.rs: the per-inode
+  region lists, the conflict check, carving the request out of the owner's regions and merging alike neighbours, with
+  JavaScript numbers for offsets and lengths, infinity included). An inode's locks are a handle (LockList, lib/
+  filesystem.js) on a core list; the snapshot keeps the same [type, start, length, proc_id, client_id] regions.
+  FS.core is set by starter.js (and passed on to mounted filesystems). Checked: 360000 random requests (GetLock and
+  Lock, three owners and four client names, offsets up to 2**52, unbounded lengths) give the same answers and the
+  same region lists as Vibe-Claude-rust's lib/filesystem.js (its debug asserts stripped: it can leave a list unsorted,
+  which the core reproduces), and a state round trip; tests/devices/virtio_9p.js as on Vibe-Claude-rust (File Locks
+  passes; Statfs, Xattr x2 and capabilities fail there too, allowed); tests/x64/issues/fs_* pass; suites passed.

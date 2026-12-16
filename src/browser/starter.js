@@ -630,6 +630,8 @@ V86.prototype.continue_init = async function(emulator, options)
             file_storage = new ServerFileStorageWrapper(file_storage, base_url, this.zstd_decompress.bind(this));
         }
         settings.fs9p = this.fs9p = new FS(file_storage);
+        // (its lock regions are the core's: src/rust/fs_lock.rs)
+        this.fs9p.core = emulator.cpu.wm.exports;
 
         if(fs_url)
         {
