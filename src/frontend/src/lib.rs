@@ -31,9 +31,42 @@ struct Core {
     memory: WebAssembly::Memory,
     table: WebAssembly::Table,
     jit_imports: Object,
+    /// the BIOS and VGA BIOS, loaded again at a reset
+    bios: Vec<u8>,
+    vga_bios: Vec<u8>,
 }
 
-thread_local! { static DEBUGTEXT: RefCell<String> = RefCell::new(String::new()); }
+impl Core {
+    fn call(&self, name: &str, args: &[JsValue]) -> JsValue { call(&self.exports, name, args) }
+
+    /// `bytes` copied into memory the core allocates (src/cpu.js bytes_to_core): its address
+    fn bytes_to_core(&self, bytes: &[u8]) -> f64 {
+        let at = (self.call("v86_malloc", &[num(bytes.len().max(1) as f64)]).as_f64().unwrap() as u32) as f64;
+        Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), at as u32, bytes.len() as u32).copy_from(bytes);
+        at
+    }
+
+    /// The BIOS and VGA BIOS into memory (src/cpu.js load_bios)
+    fn load_bios(&self) {
+        if self.bios.is_empty() {
+            return;
+        }
+        let bios_at = self.bytes_to_core(&self.bios);
+        let vga_at = self.bytes_to_core(&self.vga_bios);
+        self.call("boot_load_bios", &[num(bios_at), num(self.bios.len() as f64), num(vga_at), num(self.vga_bios.len() as f64)]);
+        self.call("v86_free", &[num(bios_at)]);
+        self.call("v86_free", &[num(vga_at)]);
+    }
+
+    /// A reset of the machine: the chipset's reset control register (0xCF9) or the keyboard controller's
+    /// pulse (0xFE to port 0x64), which the core leaves to its host (src/cpu.js reboot_internal)
+    fn reboot(&self) {
+        self.call("reset_cpu", &[]);
+        self.call("ps2_init", &[JsValue::from_bool(false)]);
+        self.load_bios();
+    }
+}
+
 type Shared = Rc<RefCell<Option<Core>>>;
 
 fn get(object: &JsValue, name: &str) -> JsValue { Reflect::get(object, &JsValue::from_str(name)).unwrap_or(JsValue::UNDEFINED) }
@@ -103,7 +136,12 @@ impl Machine {
             }
             Reflect::set(&jit_imports, &name, &get(&exports, &n))?;
         }
-        *shared.borrow_mut() = Some(Core { exports: exports.clone(), memory, table, jit_imports });
+        let bytes = |name: &str| -> Vec<u8> {
+            let v = get(&config, name);
+            if v.is_undefined() || v.is_null() { Vec::new() } else { Uint8Array::new(&v).to_vec() }
+        };
+        *shared.borrow_mut() = Some(Core { exports: exports.clone(), memory, table, jit_imports,
+            bios: bytes("bios"), vga_bios: bytes("vga_bios") });
 
         let machine = Machine { core: shared, _imports: closures, serial: Vec::new() };
         machine.setup(&config)?;
@@ -127,6 +165,9 @@ impl Machine {
             self.call("uart_receive", &[num(0.0), num(b as f64)]);
         }
     }
+
+    /// The core's memory (WebAssembly.Memory), for tests and debugging
+    pub fn core_memory(&self) -> JsValue { self.core.borrow().as_ref().unwrap().memory.clone().into() }
 
     /// The core's export `name` (for tests and the page's controls), called with `args`
     pub fn core_call(&self, name: &str, args: Array) -> JsValue {
@@ -156,6 +197,8 @@ impl Machine {
 
     fn free(&self, at: f64) { self.call("v86_free", &[num(at)]); }
 
+    /// An fw_cfg file (src/cpu.js option_rom_to_core)
+    #[allow(dead_code)]
     fn option_rom(&self, name: &str, data: &[u8]) {
         let name_at = self.bytes_to_core(name.as_bytes());
         let data_at = self.bytes_to_core(data);
@@ -192,14 +235,7 @@ impl Machine {
         self.call("reset_cpu", &[]);
 
         // the BIOS and the VGA BIOS (src/cpu.js load_bios)
-        if let Some(bios) = bytes("bios") {
-            let vga = bytes("vga_bios").unwrap_or_default();
-            let bios_at = self.bytes_to_core(&bios);
-            let vga_at = self.bytes_to_core(&vga);
-            self.call("boot_load_bios", &[num(bios_at), num(bios.len() as f64), num(vga_at), num(vga.len() as f64)]);
-            self.free(bios_at);
-            self.free(vga_at);
-        }
+        self.core.borrow().as_ref().unwrap().load_bios();
 
         // the kernel, its initrd and command line, and the option ROM that starts it (src/cpu.js kernel_to_core)
         if let Some(bzimage) = bytes("bzimage") {
@@ -213,7 +249,7 @@ impl Machine {
             self.free(bz_at);
             self.free(rd_at);
             self.free(cmd_at);
-            self.option_rom("genroms/kernel.bin", &[]);
+            // (boot_load_kernel added the option ROM genroms/kernel.bin that starts it)
         }
 
         // the devices in the core that a serial console machine needs (src/cpu.js CPU.init, in its order)
@@ -226,6 +262,24 @@ impl Machine {
         self.call("ps2_init", &[JsValue::from_bool(false)]);
         self.call("uart_init", &[num(0.0)]);
         self.call("lpt_init", &[num(0.0), num(0x378 as f64), num(7.0)]);
+        // the floppy controller, no drives (CMOS 0x10)
+        self.call("fdc_init", &[]);
+        self.call("cmos_write", &[num(0x10 as f64), num(0.0)]);
+
+        // the ports the core leaves to its host (src/io.js's table, src/rust/cpu/ports.rs): the rest get the empty
+        // port's value in the core, without a call. 0x64 and 0xCF8/0xCF9 for the resets, 0x511 fw_cfg's data
+        let flags_at = self.call("io_ports_flags_addr", &[]).as_f64().unwrap() as u32;
+        let flags = js_sys::Uint8Array::new_with_byte_offset_and_length(&self.memory(), flags_at, 0x10000);
+        flags.fill(0, 0, 0x10000);
+        const READ8: u8 = 1;
+        const WRITE8: u8 = 8;
+        const WRITE16: u8 = 16;
+        const WRITE32: u8 = 32;
+        for (port, what) in [(0x64, READ8 | WRITE8), (0xCF8, WRITE8 | WRITE16 | WRITE32), (0xCF9, WRITE8),
+            (0x511, READ8)] {
+            flags.set_index(port, what);
+        }
+        self.call("io_ports_ready", &[JsValue::from_bool(true)]);
         Ok(())
     }
 
@@ -324,13 +378,41 @@ fn imports(shared: &Shared) -> (Object, Vec<JsValue>) {
     }
 
     // the ports and memory ranges of devices that are JavaScript in v86's page (src/io.js): nothing here
-    add("io_port_read8", Closure::<dyn Fn(i32) -> i32>::new(|p| if p == 0x402 { 0xE9 } else { 0xFF }).into_js_value());
+    // (except fw_cfg's data port 0x511, which the core answers through fw_cfg_read, as src/cpu.js does)
+    {
+        let shared = shared.clone();
+        add("io_port_read8", Closure::<dyn Fn(i32) -> i32>::new(move |port| {
+            if port == 0x511 {
+                if let Some(core) = shared.borrow().as_ref() {
+                    return core.call("fw_cfg_read", &[]).as_f64().unwrap_or(255.0) as i32;
+                }
+            }
+            0xFF
+        }).into_js_value());
+    }
     add("io_port_read16", Closure::<dyn Fn(i32) -> i32>::new(|_| 0xFFFF).into_js_value());
     add("io_port_read32", Closure::<dyn Fn(i32) -> i32>::new(|_| -1).into_js_value());
-    add("io_port_write8", Closure::<dyn Fn(i32, i32)>::new(|port, value| {
-        if port == 0x402 || port == 0xE9 { DEBUGTEXT.with(|t| { let mut t = t.borrow_mut(); if value == 10 { console_error(&format!("BIOS: {}", t)); t.clear(); } else { t.push(value as u8 as char); } }); }
-    }).into_js_value());
-    add("io_port_write16", Closure::<dyn Fn(i32, i32)>::new(|_, _| {}).into_js_value());
+    // (the resets the core leaves to its host: see Core::reboot)
+    {
+        let shared = shared.clone();
+        add("io_port_write8", Closure::<dyn Fn(i32, i32)>::new(move |port, value| {
+            if port == 0xCF9 && value & 0x06 == 0x06 || port == 0x64 && value == 0xFE {
+                if let Some(core) = shared.borrow().as_ref() {
+                    core.reboot();
+                }
+            }
+        }).into_js_value());
+    }
+    {
+        let shared = shared.clone();
+        add("io_port_write16", Closure::<dyn Fn(i32, i32)>::new(move |port, value| {
+            if port == 0xCF8 && value >> 8 & 0x06 == 0x06 {
+                if let Some(core) = shared.borrow().as_ref() {
+                    core.reboot();
+                }
+            }
+        }).into_js_value());
+    }
     add("io_port_write32", Closure::<dyn Fn(i32, i32)>::new(|_, _| {}).into_js_value());
     add("io_port_read_block", Closure::<dyn Fn(i32, u32, u32, i32) -> i32>::new(|_, _, _, _| 0).into_js_value());
     add("io_port_write_block", Closure::<dyn Fn(i32, u32, u32, i32) -> i32>::new(|_, _, _, _| 0).into_js_value());

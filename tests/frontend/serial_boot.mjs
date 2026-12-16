@@ -34,7 +34,9 @@ while(Date.now() < deadline)
         console.log("ok: the front end in Rust booted buildroot and ran a command");
         process.exit(0);
     }
+    // (a turn of the event loop either way: the JIT's modules are compiled asynchronously)
     if(wait > 0) await new Promise(r => setTimeout(r, Math.min(wait, 10)));
+    else await new Promise(r => setImmediate(r));
 }
 console.log("FAIL: no shell\n" + serial.slice(-1500));
 process.exit(1);

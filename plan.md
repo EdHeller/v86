@@ -974,3 +974,11 @@ Progress (branch `Vibe-Claude-rust-only`):
   JavaScript devices answer as nothing), the setup of a serial-console machine, main_loop slices, COM1 output.
   WORK IN PROGRESS, not used by any page: tests/frontend/serial_boot.mjs does not pass yet (SeaBIOS stops early at
   an INT3 with no IDT: some setup the JavaScript devices do is still missing on this path).
+- 2026-12-16 The Rust front end boots buildroot: `node tests/frontend/serial_boot.mjs` reaches the shell in 1.9 s
+  (JIT; 5.7 s without; the JavaScript path 2.4 s) and runs a command over COM1. What was missing: the resets the
+  core leaves to its host (0xCF9, 0x64 0xFE: reset_cpu, ps2_init, load_bios), fw_cfg's data port 0x511
+  (fw_cfg_read), the port table (io_ports_flags_addr + io_ports_ready: without it port 0x92 read 0xFF, whose
+  fast-reset bit rebooted SeaBIOS), and the kernel's option ROM (boot_load_kernel adds genroms/kernel.bin; the
+  empty one the front end added replaced it: "No bootable device"). The test yields to the event loop on every
+  slice (the JIT's modules compile asynchronously). The core and the main build are unchanged by this step.
+  Next: the screen (VGA text and graphics into a canvas), keyboard and mouse, then the page API (task #5).
