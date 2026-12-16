@@ -758,3 +758,8 @@ Progress (branch `Vibe-Claude-rust-only`):
   RCBA mapping. Checked: buildroot on Q35 with ne2k or virtio-net and a virtio console: lspci, the NIC up, the
   interrupt counts and a snapshot's /proc/ioports identical to Vibe-Claude-rust. (tests/q35.mjs, with Alpine and the
   IOAPIC inputs 16-23, needs images not here: not run.)
+- 2026-12-16 The NE2000 is the core's whatever its place in net_devices (one card at most; a second place gave it
+  id 1, port 0x400, and the JavaScript copy of its registers). ne2k.js lost that copy (about 900 lines: the port
+  handlers, the data port, the receive ring); it keeps the bus, the MAC translation and the snapshot format on the
+  core's fields. Checked: buildroot with net_devices [ne2k] and [virtio, ne2k] on the fetch adapter: DHCP, 3/3 pings
+  and the card's interrupts, before and after a snapshot round trip, as on Vibe-Claude-rust; suites passed.

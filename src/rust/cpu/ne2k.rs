@@ -1,6 +1,6 @@
 // NE2000 (RTL8029 on PCI) network card: the register pages, the 32 KiB buffer memory and its remote DMA (the data
 // port), transmitting (the frame to JavaScript: js::ne2k_send) and receiving (the address filter, the ring, the
-// packet header). Was src/ne2k.js, which keeps the bus (frames to and from the host's network), the MAC address
+// packet header). Was src/ne2k.js (which had a copy for a card that wasn't the first in net_devices), which keeps the bus (frames to and from the host's network), the MAC address
 // translation of snapshots and the snapshot format, on the state here.
 
 use crate::cpu::cpu::js;
@@ -77,7 +77,8 @@ fn ne2k() -> &'static mut Ne2k { unsafe { &mut NE2K } }
 #[no_mangle]
 pub fn get_ne2k_addr() -> u32 { &raw mut NE2K as u32 }
 
-/// The first card (id 0); its fields are then set from JavaScript
+/// The card (one at most, at its port and PCI slot whatever its place in net_devices); its fields are then set
+/// from JavaScript
 #[no_mangle]
 pub unsafe fn ne2k_init(port: i32, pci_id: i32) {
     let n = ne2k();
