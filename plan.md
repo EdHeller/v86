@@ -887,3 +887,10 @@ Progress (branch `Vibe-Claude-rust-only`):
   tests/devices/hd_audio.js takes MACHINE=q35 (with ACPI: a Q35 machine without it stops after SeaBIOS's banner,
   as before this change) and hd_audio.asm finds 8086:293E as well. Checked: hd_audio on i440FX and Q35, a snapshot
   saved and restored mid-playback on both, suites passed.
+- 2026-12-16 USB: the core's xHCI controller, tablet and mass-storage data stages (src/rust/cpu/xhci.rs and friends)
+  now serve the Q35 machine too; src/usb/xhci.js keeps the PCI function, the devices' transactions and the snapshot
+  format (unchanged), and its JavaScript controller model (registers, rings, slots, timer: ~1200 lines) is gone.
+  tests/usb.mjs takes MACHINE=q35 (with ACPI). Checked: Q35 xHCI and i440FX UHCI/xHCI see the tablet and read the
+  disk; a save/restore round trip with xHCI on both machines reads the disk again; suites passed. Already broken
+  before this change (verified with the previous device_plugin.js): UHCI on Q35 (uhci_hcd never probes) and EHCI
+  (not supported yet).

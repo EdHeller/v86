@@ -133,7 +133,7 @@ export function device_handle(cpu, owner)
             "on_transaction": handler => { cpu.usb_transaction = handler; },
         },
         // the core's USB tablet (src/rust/cpu/usb_tablet.rs), which the core's controllers ask directly
-        "core_tablet": cpu.devices.pci && cpu.devices.pci.q35 ? null : {
+        "core_tablet": {
             "init": () => cpu.wm.exports["tablet_init"](),
             "reset": () => cpu.wm.exports["tablet_reset"](),
             "set_port": port => cpu.wm.exports["tablet_set_port"](port),
@@ -156,7 +156,7 @@ export function device_handle(cpu, owner)
             "after_slice": hook => cpu.slice_hooks.push(hook),
         },
         // the USB disks' data stages in the core (src/rust/cpu/usb_storage.rs)
-        "core_storage": cpu.devices.pci && cpu.devices.pci.q35 ? null : {
+        "core_storage": {
             "new": () => cpu.wm.exports["storage_new"](),
             "fields": slot => new Int32Array(cpu.wasm_memory.buffer, cpu.wm.exports["storage_fields"](slot) >>> 0, 11),
             "queued": slot => cpu.wm.exports["storage_queued"](slot),
@@ -176,8 +176,8 @@ export function device_handle(cpu, owner)
             "clear": slot => cpu.wm.exports["storage_clear"](slot),
             "after_slice": hook => cpu.slice_hooks.push(hook),
         },
-        // the core's xHCI controller (src/rust/cpu/xhci.rs), on i440FX machines as UHCI's
-        "core_xhci": cpu.devices.pci && cpu.devices.pci.q35 ? null : {
+        // the core's xHCI controller (src/rust/cpu/xhci.rs), on both machines
+        "core_xhci": {
             "init": pci_id => cpu.wm.exports["xhci_init"](pci_id),
             "set_mmio": base => cpu.wm.exports["xhci_set_mmio"](base),
             "reset": all => cpu.wm.exports["xhci_reset"](all),

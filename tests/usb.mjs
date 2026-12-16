@@ -9,7 +9,7 @@ const emulator = new V86({
     bzimage: { buffer: buf(`/root/jitwork/kern/vmlinuz-${tag}`) }, initrd: { buffer: buf(`/root/jitwork/kern/initramfs-${tag}`) },
     cmdline: "modules=loop,squashfs,sd-mod,usb-storage,uhci-hcd,ehci-pci,xhci-pci,usbhid console=ttyS0,115200 tsc=reliable mitigations=off random.trust_cpu=on",
     cdrom: { buffer: buf(`/root/jitwork/alpine-virt-3.24.3-${tag}.iso`) }, memory_size: 256 * 1024 * 1024,
-    autostart: true, acpi: false, wasm_path: repo + "/build/v86.wasm", log_level: +process.env.LOG || 0,
+    autostart: true, acpi: process.env.MACHINE === "q35", machine_type: process.env.MACHINE || undefined, wasm_path: repo + "/build/v86.wasm", log_level: +process.env.LOG || 0,
     audio_device: process.env.AUDIO,
     virtio_rng: !!process.env.VRNG, virtio_snd: !!process.env.VSND, virtio_input: process.env.VINP || undefined,
     virtio_blk: process.env.VBLK ? { buffer: disk.buffer.slice(0) } : undefined,
