@@ -872,3 +872,11 @@ Progress (branch `Vibe-Claude-rust-only`):
   the old walk and the core's give the same bytes, counts and cursors over 36000 random reads/writes (300 MB) on
   random chains; virtio_9p (the same 4 allowed failures), virtio_balloon, virtio_console, the buildroot 9p session
   identical to the baseline; suites passed (tests/api/state.js once stopped after "async cdrom", the known rare hang after a restore, #7; 8 runs on their own passed).
+- 2026-12-16 ACPI tables: built by the core (src/rust/acpi_tables.rs: the AML encoding, the PC and Q35 DSDTs with
+  their links, _PRT, _OSC and ISA/LPC devices, FACS, FADT, MADT, MCFG, HPET, TPM2, RSDT/XSDT/RSDP and the
+  linker/loader script). src/acpi_tables.js passes the platform's description (src/platform.js) as numbers and
+  keeps locate_acpi_tables (diagnostics). Checked (scratchpad acpidiff.mjs): the old builder and the core's give the
+  same tables, RSDP, loader script and TPM log for 6000 random platforms (PC/Q35, SeaBIOS/UEFI windows, 1-256
+  cores, TPM, plus the paths no platform takes today: HPET, the non-QEMU ISA devices, several serial/parallel ports,
+  sleep states, random APIC ids); tests/q35.mjs boots Alpine to the login prompt with SeaBIOS and with OVMF;
+  suites passed. (tests/tpm.mjs not run: bios/libtpms.wasm is not here.)

@@ -13,6 +13,7 @@ pub mod fs_lock;
 pub mod fs9p;
 pub mod p9;
 pub mod state_file;
+pub mod acpi_tables;
 pub mod profiler;
 
 mod analysis;

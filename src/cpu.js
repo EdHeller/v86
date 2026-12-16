@@ -1324,7 +1324,7 @@ CPU.prototype.init = function(settings, device_bus)
     {
         const platform = create_platform({ cores: cores, memory_size: this.memory_size[0], tpm: !!settings.tpm_plugin,
             machine: this.machine_type, uefi: !!this.firmware });
-        const acpi = build_acpi_tables(platform, 0x600);
+        const acpi = build_acpi_tables(platform, 0x600, this.wm.exports);
         this.option_roms.push(
             { name: ACPI_RSDP_FILE, data: acpi.rsdp },
             { name: ACPI_TABLES_FILE, data: acpi.tables },
