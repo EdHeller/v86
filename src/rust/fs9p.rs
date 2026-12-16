@@ -13,12 +13,12 @@ use std::hash::Hash;
 const S_IFMT: i32 = 0xF000;
 const S_IFSOCK: i32 = 0xC000;
 const S_IFLNK: i32 = 0xA000;
-const S_IFREG: i32 = 0x8000;
-const S_IFDIR: i32 = 0x4000;
+pub(crate) const S_IFREG: i32 = 0x8000;
+pub(crate) const S_IFDIR: i32 = 0x4000;
 
 const STATUS_INVALID: f64 = -1.0;
 const STATUS_ON_STORAGE: f64 = 2.0;
-const STATUS_UNLINKED: f64 = 4.0;
+pub(crate) const STATUS_UNLINKED: f64 = 4.0;
 const STATUS_FORWARDING: f64 = 5.0;
 
 const EPERM: i32 = 1;
@@ -27,7 +27,7 @@ const EEXIST: i32 = 17;
 const ENOTEMPTY: i32 = 39;
 
 /// JavaScript's ToInt32 (the bit operators' view of a number)
-fn int32(x: f64) -> i32 {
+pub(crate) fn int32(x: f64) -> i32 {
     if !x.is_finite() {
         return 0;
     }
@@ -79,30 +79,30 @@ impl<K: Eq + Hash + Clone> OrderedMap<K> {
 }
 
 #[derive(Clone)]
-struct Inode {
+pub(crate) struct Inode {
     dir: OrderedMap<String>,
-    status: f64,
-    size: f64,
-    uid: f64,
-    gid: f64,
-    fid: f64,
-    ctime: f64,
-    atime: f64,
-    mtime: f64,
-    major: f64,
-    minor: f64,
-    symlink: String,
-    mode: f64,
+    pub(crate) status: f64,
+    pub(crate) size: f64,
+    pub(crate) uid: f64,
+    pub(crate) gid: f64,
+    pub(crate) fid: f64,
+    pub(crate) ctime: f64,
+    pub(crate) atime: f64,
+    pub(crate) mtime: f64,
+    pub(crate) major: f64,
+    pub(crate) minor: f64,
+    pub(crate) symlink: String,
+    pub(crate) mode: f64,
     /// type, version, path: one object shared by the inodes that lib/filesystem.js's divert and copy_inode copied it
     /// to (a version bump of one showed on the others)
-    qid: Rc<Cell<[f64; 3]>>,
-    caps: Option<Vec<u8>>,
-    nlinks: f64,
-    sha256sum: String,
+    pub(crate) qid: Rc<Cell<[f64; 3]>>,
+    pub(crate) caps: Option<Vec<u8>>,
+    pub(crate) nlinks: f64,
+    pub(crate) sha256sum: String,
     /// the lock list (src/rust/fs_lock.rs), -1: none
-    locks: f64,
-    mount_id: f64,
-    foreign_id: f64,
+    pub(crate) locks: f64,
+    pub(crate) mount_id: f64,
+    pub(crate) foreign_id: f64,
 }
 
 impl Inode {
@@ -131,7 +131,7 @@ impl Inode {
         }
     }
     fn is_forwarder(&self) -> bool { self.status == STATUS_FORWARDING }
-    fn qid(&self, k: usize) -> f64 { self.qid.get()[k] }
+    pub(crate) fn qid(&self, k: usize) -> f64 { self.qid.get()[k] }
     fn set_qid(&self, k: usize, value: f64) {
         let mut q = self.qid.get();
         q[k] = value;
@@ -146,19 +146,19 @@ struct Mount {
     backtrack: OrderedMap<i64>,
 }
 
-struct Fs {
-    inodes: Vec<Inode>,
+pub(crate) struct Fs {
+    pub(crate) inodes: Vec<Inode>,
     mounts: Vec<Mount>,
     counter: usize,
-    total_size: f64,
-    used_size: f64,
+    pub(crate) total_size: f64,
+    pub(crate) used_size: f64,
 }
 
 static mut FSS: Vec<Fs> = Vec::new();
 /// qid counters (a mounted filesystem shares its parent's)
 static mut COUNTERS: Vec<f64> = Vec::new();
 /// the time for new inodes (seconds), set by JavaScript
-static mut NOW: f64 = 0.0;
+pub(crate) static mut NOW: f64 = 0.0;
 /// strings from JavaScript (UTF-8)
 static mut STR: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
 /// strings and bytes for JavaScript
@@ -171,8 +171,8 @@ static mut PATH_FORWARD: Option<String> = None;
 static mut RESOLVED_FS: usize = 0;
 
 #[allow(static_mut_refs)]
-fn fs(f: usize) -> &'static mut Fs { unsafe { &mut FSS[f] } }
-fn inode(f: usize, i: f64) -> &'static mut Inode {
+pub(crate) fn fs(f: usize) -> &'static mut Fs { unsafe { &mut FSS[f] } }
+pub(crate) fn inode(f: usize, i: f64) -> &'static mut Inode {
     // (-1 stands for lib/filesystem.js's undefined, e.g. a forwarder to a foreign directory without a parent: it threw
     // where an inode was looked up; `as usize` would make it inode 0)
     assert!(i >= 0.0, "fs9p: no inode {}", i);
@@ -206,7 +206,7 @@ fn create_inode(f: usize) -> Inode {
     inode
 }
 
-fn is_directory(f: usize, i: f64) -> bool {
+pub(crate) fn is_directory(f: usize, i: f64) -> bool {
     let n = inode(f, i);
     if n.is_forwarder() {
         let foreign = n.foreign_id;
@@ -267,7 +267,7 @@ fn push_inode(f: usize, mut n: Inode, parent: f64, name: &str) {
     }
 }
 
-fn search(f: usize, parent: f64, name: &str) -> f64 {
+pub(crate) fn search(f: usize, parent: f64, name: &str) -> f64 {
     let p = inode(f, parent);
     if p.is_forwarder() {
         let (mount_id, foreign_parent) = (p.mount_id, p.foreign_id);
@@ -317,7 +317,7 @@ fn delete_forwarder(f: usize, i: f64) {
 }
 
 /// The inode an index stands for (through forwarders): its filesystem and index
-fn resolve(f: usize, i: f64) -> (usize, f64) {
+pub(crate) fn resolve(f: usize, i: f64) -> (usize, f64) {
     let n = inode(f, i);
     if n.is_forwarder() {
         let foreign = n.foreign_id;
@@ -327,7 +327,7 @@ fn resolve(f: usize, i: f64) -> (usize, f64) {
 }
 
 /// Create a directory (kind 0), file (1), device node (2: major, minor) or symlink (3: target in STR[1])
-fn create(f: usize, kind: i32, name: &str, parent: f64, major: f64, minor: f64, target: &str) -> f64 {
+pub(crate) fn create(f: usize, kind: i32, name: &str, parent: f64, major: f64, minor: f64, target: &str) -> f64 {
     if parent >= 0.0 && inode(f, parent).is_forwarder() {
         let (mount_id, foreign_parent) = (inode(f, parent).mount_id, inode(f, parent).foreign_id);
         let foreign = create(follow(f, parent), kind, name, foreign_parent, major, minor, target);
@@ -405,7 +405,7 @@ fn search_path(f: usize, path: &str) -> f64 {
     id
 }
 
-fn link(f: usize, parent: f64, target: f64, name: &str) -> i32 {
+pub(crate) fn link(f: usize, parent: f64, target: f64, name: &str) -> i32 {
     if is_directory(f, target) {
         return -EPERM;
     }
@@ -429,7 +429,7 @@ impl Inode {
     fn clone_header(&self) -> (bool, f64, f64) { (self.is_forwarder(), self.mount_id, self.foreign_id) }
 }
 
-fn unlink(f: usize, parent: f64, name: &str) -> i32 {
+pub(crate) fn unlink(f: usize, parent: f64, name: &str) -> i32 {
     if name == "." || name == ".." {
         return -EPERM;
     }
@@ -532,7 +532,7 @@ fn recursive_delete(f: usize, path: &str) {
     }
 }
 
-fn count_used(f: usize) -> f64 {
+pub(crate) fn count_used(f: usize) -> f64 {
     let mut count = fs(f).inodes.len() as f64;
     for m in 0..fs(f).mounts.len() {
         let (other, forwarders) = (fs(f).mounts[m].fs, fs(f).mounts[m].backtrack.len());
@@ -542,7 +542,7 @@ fn count_used(f: usize) -> f64 {
     count
 }
 
-fn count_free(f: usize) -> f64 {
+pub(crate) fn count_free(f: usize) -> f64 {
     let mut count = (1024 * 1024) as f64;
     for m in 0..fs(f).mounts.len() {
         count += count_free(fs(f).mounts[m].fs);
@@ -550,7 +550,7 @@ fn count_free(f: usize) -> f64 {
     count
 }
 
-fn total_size(f: usize) -> f64 {
+pub(crate) fn total_size(f: usize) -> f64 {
     let mut size = fs(f).used_size;
     for m in 0..fs(f).mounts.len() {
         size += total_size(fs(f).mounts[m].fs);

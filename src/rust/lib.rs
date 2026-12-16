@@ -11,6 +11,7 @@ pub mod net;
 pub mod net_tcp;
 pub mod fs_lock;
 pub mod fs9p;
+pub mod p9;
 pub mod profiler;
 
 mod analysis;

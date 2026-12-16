@@ -834,3 +834,17 @@ Progress (branch `Vibe-Claude-rust-only`):
   matches; virtio_9p.js as before (the same 4 allowed failures); buildroot on the 9p root (guest mkdir, writes, hard
   and symbolic links, rename, mknod, rm, host create_file/read_file, a snapshot round trip) identical to the
   baseline; suites passed. Not yet: core filesystems are never freed (one per emulator; FS objects are kept per core).
+- 2026-12-16 9p/filesystem, third slice: the 9p request handler is the core's (src/rust/p9.rs): message parsing and
+  marshalling (lib/marshall.js's rules, including its NaN reads past the end), the fid table, version/msize, every
+  op (statfs .. xattrwalk) in the baseline's order with its error codes and its quirks (link checks the target
+  before the parent, mkdir under an unknown parent, Math.min keeping NaN in read counts and version lengths, mknod's
+  raw major/minor), a resumable step machine: lib/9p.js copies a request in, calls p9_step and does only the awaits
+  the core asks for (OpenInode/CloseInode/ChangeSize/Read/Write/Rename), the bus events (9p-create, read/write
+  start/end, attach) in the baseline's order, throws (TypeError/RangeError as there) and asserts. The reply buffer
+  is the core's; the snapshot layout (version, blocksize, msize, reply, replysize, fids) is unchanged. lib/
+  filesystem.js throws the baseline's TypeError for unknown inode ids instead of trapping in the core. Checked: a
+  protocol harness (random requests of every type, valid and invalid fids/offsets/names, truncated messages, state
+  round trips) gives the same replies, bus events, throws, fid tables and inode tables as Vibe-Claude-rust's
+  lib/9p.js over 27 seeds x ~1000 requests; the filesystem and lock harnesses still match; virtio_9p.js as before (the
+  same 4 allowed failures); the buildroot 9p session identical to the baseline; suites passed. Not yet: 9p devs, like
+  core filesystems, are never freed.
