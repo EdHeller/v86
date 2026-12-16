@@ -698,3 +698,9 @@ Progress (branch `Vibe-Claude-rust-only`):
   with DMA's unmask hook in the core; then pci.js's BAR moves together with io.js's port table.
 - 2026-12-16 SB16 messages on the event queue (events 24 bytes, a as a double), DMA unmasking in the core (sb16_event
   import gone: 34 left). Known: devices/hd_audio times out on Vibe-Claude-rust too (not this port's).
+- 2026-12-16 VGA sub-step 1+2: every VGA register write is the core's; the display follows through the core's VGA
+  event word (size, layers, mode, font, font plane, font page, SVGA off), applied by vga.js sync_from_core. Checked
+  with tests/devices/vga_modes under tools/profile --check-draw (0 pixels differ, same hashes as Vibe-Claude-rust;
+  now part of the suite script). VGA sub-steps left: 3 the Bochs VBE ports 0x1CE/0x1CF (SVGA modes, bank offset),
+  4 update_vga_size/update_layers/text cells/cursor/fonts computed in the core as a display description (events
+  with sizes, layers), 5 the drawing (screen_fill_buffer) for the Rust front end.
