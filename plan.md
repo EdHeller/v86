@@ -672,3 +672,13 @@ a boot):
 5. 9p (lib/9p.js, lib/filesystem.js) into the core, the filesystem option
 6. state save/restore in Rust
 7. the page API, vm.html/index.html switched; then the V86-compatible branch
+
+Progress (branch `Vibe-Claude-rust-only`):
+- 2026-12-16 ba37d2eb boot setup into the core (src/rust/cpu/boot.rs: kernel.js, fw_cfg items and files, option
+  ROMs); 71520d1d CMOS setup and BIOS loading; 22c50801 the core's event queue (src/rust/cpu/events.rs, drained by
+  src/cpu.js drain_core_events) with the PIT's speaker, the UART's DTR/RTS and the PS/2 mouse's start. A buildroot
+  boot now calls into JavaScript ~630 port writes and 520 timer passes in all: what is left in the device
+  wrappers is setup, side effects and snapshots. Test images fetched from i.copy.sh (buildroot, linux.iso,
+  linux4.iso, msdos622, freedos722, windows101, TinyCore-11.0); Closure Compiler from npm
+  (google-closure-compiler-java@20210601.0.0: Maven Central answered 429). Hourly scheduled continuation set up
+  for the night (2026-12-16).
