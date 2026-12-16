@@ -2,8 +2,6 @@ import { h } from "./lib.js";
 import { dbg_assert, dbg_log } from "./log.js";
 import { CPU } from "./cpu.js";
 
-const STATE_VERSION = 6;
-const STATE_MAGIC = 0x86768676|0;
 const STATE_INDEX_MAGIC = 0;
 const STATE_INDEX_VERSION = 1;
 const STATE_INDEX_TOTAL_LEN = 2;
@@ -131,25 +129,21 @@ function restore_buffers(obj, buffers)
 /* @param {CPU} cpu */
 export function save_state(cpu)
 {
+    const core = cpu.wm.exports;
     var saved_buffers = [];
     var state = save_object(cpu, saved_buffers);
 
     var buffer_infos = [];
-    var total_buffer_size = 0;
 
+    core["state_layout_reset"]();
     for(var i = 0; i < saved_buffers.length; i++)
     {
         var len = saved_buffers[i].byteLength;
 
         buffer_infos[i] = {
-            offset: total_buffer_size,
+            offset: core["state_layout_add"](len),
             length: len,
         };
-
-        total_buffer_size += len;
-
-        // align
-        total_buffer_size = total_buffer_size + 3 & ~3;
     }
 
     var info_object = JSON.stringify({
@@ -158,30 +152,18 @@ export function save_state(cpu)
     });
     var info_block = new TextEncoder().encode(info_object);
 
-    var buffer_block_start = STATE_INFO_BLOCK_START + info_block.length;
-    buffer_block_start = buffer_block_start + 3 & ~3;
-    var total_size = buffer_block_start + total_buffer_size;
-
-    //console.log("State: json_size=" + Math.ceil(buffer_block_start / 1024 / 1024) + "MB " +
-    //               "buffer_size=" + Math.ceil(total_buffer_size / 1024 / 1024) + "MB");
+    var total_size = core["state_layout_finish"](info_block.length);
+    var buffer_block_start = core["state_layout_block_start"]();
 
     var result = new ArrayBuffer(total_size);
 
-    var header_block = new Int32Array(
-        result,
-        0,
-        STATE_INFO_BLOCK_START / 4
-    );
+    new Uint8Array(result, 0, STATE_INFO_BLOCK_START).set(
+        new Uint8Array(core.memory.buffer, core["state_header_ptr"]() >>> 0, STATE_INFO_BLOCK_START));
     new Uint8Array(result, STATE_INFO_BLOCK_START, info_block.length).set(info_block);
     var buffer_block = new Uint8Array(
         result,
         buffer_block_start
     );
-
-    header_block[STATE_INDEX_MAGIC] = STATE_MAGIC;
-    header_block[STATE_INDEX_VERSION] = STATE_VERSION;
-    header_block[STATE_INDEX_TOTAL_LEN] = total_size;
-    header_block[STATE_INDEX_INFO_LEN] = info_block.length;
 
     for(var i = 0; i < saved_buffers.length; i++)
     {
@@ -199,39 +181,38 @@ export function save_state(cpu)
 /* @param {CPU} cpu */
 export function restore_state(cpu, state)
 {
+    const core = cpu.wm.exports;
     state = new Uint8Array(state);
 
     function read_state_header(state, check_length)
     {
         const len = state.length;
 
-        if(len < STATE_INFO_BLOCK_START)
+        if(len >= STATE_INFO_BLOCK_START)
         {
-            throw new StateLoadError("Invalid length: " + len);
+            new Uint8Array(core.memory.buffer, core["state_header_ptr"]() >>> 0, STATE_INFO_BLOCK_START).set(
+                state.subarray(0, STATE_INFO_BLOCK_START));
         }
 
-        const header_block = new Int32Array(state.buffer, state.byteOffset, 4);
+        const field = i => core["state_header_field"](i);
 
-        if(header_block[STATE_INDEX_MAGIC] !== STATE_MAGIC)
+        switch(core["state_header_check"](len, check_length))
         {
-            throw new StateLoadError("Invalid header: " + h(header_block[STATE_INDEX_MAGIC] >>> 0));
+            case 1:
+                throw new StateLoadError("Invalid length: " + len);
+            case 2:
+                throw new StateLoadError("Invalid header: " + h(field(STATE_INDEX_MAGIC) >>> 0));
+            case 3:
+                throw new StateLoadError(
+                        "Version mismatch: dump=" + field(STATE_INDEX_VERSION) +
+                        " we=" + core["state_version"]());
+            case 4:
+                throw new StateLoadError(
+                        "Length doesn't match header: " +
+                        "real=" + len + " header=" + field(STATE_INDEX_TOTAL_LEN));
         }
 
-        if(header_block[STATE_INDEX_VERSION] !== STATE_VERSION)
-        {
-            throw new StateLoadError(
-                    "Version mismatch: dump=" + header_block[STATE_INDEX_VERSION] +
-                    " we=" + STATE_VERSION);
-        }
-
-        if(check_length && header_block[STATE_INDEX_TOTAL_LEN] !== len)
-        {
-            throw new StateLoadError(
-                    "Length doesn't match header: " +
-                    "real=" + len + " header=" + header_block[STATE_INDEX_TOTAL_LEN]);
-        }
-
-        return header_block[STATE_INDEX_INFO_LEN];
+        return field(STATE_INDEX_INFO_LEN);
     }
 
     function read_info_block(info_block_buffer)
@@ -264,7 +245,7 @@ export function restore_state(cpu, state)
 
         for(const buffer_info of buffer_infos)
         {
-            const front_padding = (position + 3 & ~3) - position;
+            const front_padding = core["state_front_padding"](position);
             const CHUNK_SIZE = 1 * 1024 * 1024;
 
             if(buffer_info.length > CHUNK_SIZE)
@@ -309,7 +290,7 @@ export function restore_state(cpu, state)
     {
         const info_block_len = read_state_header(state, true);
 
-        if(info_block_len < 0 || info_block_len + 12 >= state.length)
+        if(!core["state_info_len_valid"](info_block_len, state.length))
         {
             throw new StateLoadError("Invalid info block length: " + info_block_len);
         }
@@ -318,8 +299,7 @@ export function restore_state(cpu, state)
         const info_block_obj = read_info_block(info_block_buffer);
         let state_object = info_block_obj["state"];
         const buffer_infos = info_block_obj["buffer_infos"];
-        let buffer_block_start = STATE_INFO_BLOCK_START + info_block_len;
-        buffer_block_start = buffer_block_start + 3 & ~3;
+        const buffer_block_start = core["state_buffer_block_start"](info_block_len);
 
         const buffers = buffer_infos.map(buffer_info => {
             const offset = buffer_block_start + buffer_info.offset;

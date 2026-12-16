@@ -848,3 +848,10 @@ Progress (branch `Vibe-Claude-rust-only`):
   lib/9p.js over 27 seeds x ~1000 requests; the filesystem and lock harnesses still match; virtio_9p.js as before (the
   same 4 allowed failures); the buildroot 9p session identical to the baseline; suites passed. Not yet: 9p devs, like
   core filesystems, are never freed.
+- 2026-12-16 State files: the container is the core's (src/rust/state_file.rs): the buffer layout (4-aligned offsets,
+  with src/state.js's int32 wrap), the info block placement, the 16-byte header written on save and checked on
+  restore (length, magic, version, total length; the info length check; the zstd path's padding). src/state.js keeps
+  the object walk (get_state/set_state are JavaScript objects'), JSON and the copies. Checked (scratchpad
+  statediff.mjs): the baseline's save_state and this one give the same file for one emulator (only bytes that
+  differ between two baseline saves differ), each restores the other's file, a zstd-compressed state restores the
+  same in both, and 10 broken files give the same errors; tests/api/state.js and the suites passed.
