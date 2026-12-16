@@ -50,9 +50,9 @@ follow QEMU's wiring: devices 0-24 rotate their pins over PIRQE-H, devices
 25-31 use the RCBA route registers; PIRQn is IOAPIC input 16 + n and the ISA
 IRQ of its route register at the PIC. The ACPI tables (Q35 DSDT with PIC and
 APIC routing, MCFG) come through the table loader with both firmwares.
-Disks and the CD stay on v86's PIIX IDE function (no AHCI). With UEFI the
-display is the `bochs_vga` plugin, whose BAR OVMF moves out of the ECAM
-window. Test: `node tests/q35.mjs` (SeaBIOS), `UEFI=1 node tests/q35.mjs`.
+Disks and the CD stay on v86's PIIX IDE function (no AHCI). The display is
+v86's own VGA (the Bochs VBE, 1234:1111), whose BAR0 OVMF moves out of the
+ECAM window (to 0x80000000). Test: `node tests/q35.mjs` (SeaBIOS), `UEFI=1 node tests/q35.mjs`.
 
 # TPM 2.0
 

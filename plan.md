@@ -945,3 +945,11 @@ Progress (branch `Vibe-Claude-rust-only`):
   back, the RGBA picture equal to the frame buffer after a full redraw, a 3-page write redrawing just rows 100-102,
   a no-change frame drawing nothing, a snapshot round trip; the vmware_svga and bochs_vga plugins and virtio-gpu as
   their baselines; tests/q35.mjs with SeaBIOS and UEFI; suites passed (VGA modes: 0 pixels differ).
+- 2026-12-16 The core VGA's BAR0 moves (src/vga.js on_move → svga_move_lfb → mmio_ram_map; its place is in the
+  snapshot, state[65], old snapshots 0xE0000000). SeaBIOS now puts it at 0xFE000000 (as on real hardware), OVMF at
+  0x80000000, out of its ECAM window; so Q35 with UEFI no longer needs the bochs_vga plugin: v86's own VGA is the
+  display everywhere, and `graphics_adapter: "bochs_vga"` without a graphics_adapter_path is it on Q35 too.
+  Second sub-step of handing src/vga.js to the plugins. Checked: Q35+OVMF, Q35+SeaBIOS and i440FX: the guest's
+  BAR0 equals the core's, bochs-drm binds, a write to /dev/fb0 is in the frame buffer, a snapshot round trip keeps
+  the place and the contents, writes after it land; tests/q35.mjs (SeaBIOS, UEFI); graphics_adapter.mjs bochs_vga
+  (only the frame buffer address differs from its baseline) and vmware_svga (same); virtio_gpu; suites passed.

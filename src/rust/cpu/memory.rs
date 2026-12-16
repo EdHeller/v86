@@ -231,6 +231,16 @@ pub fn svga_allocate_memory(size: u32) -> u32 {
     }
 }
 
+/// Decode the core VGA's frame buffer at `base`, where the guest put BAR0
+#[no_mangle]
+pub fn svga_move_lfb(base: u32) {
+    unsafe {
+        if !vga_mem8.is_null() {
+            mmio_ram::mmio_ram_map(VGA_REGION, base);
+        }
+    }
+}
+
 /// Pages 0xC0..0xFF (0xC0000-0xFFFFF) whose i440FX PAM setting is read-only (01): reads come from
 /// RAM, writes are dropped. Bit n is page 0xC0 + n.
 pub static mut PAM_READ_ONLY: u64 = 0;

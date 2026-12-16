@@ -324,8 +324,10 @@ export function VGAScreen(cpu, bus, screen, vga_memory_size)
     this.pci_bars = [
         {
             size: this.vga_memory_size,
+            on_move: base => this.move_lfb(base),
         },
     ];
+    this.lfb_address = VGA_LFB_ADDRESS;
 
     // TODO: Should be matched with vga bios size and mapping address
     // Seabios config for this device:
@@ -554,8 +556,20 @@ VGAScreen.prototype.get_state = function()
     state[62] = this.dac_mask;
     state[63] = this.character_map_select;
     state[64] = this.font_page_ab_enabled;
+    state[65] = this.lfb_address;
 
     return state;
+};
+
+/**
+ * Decode the linear frame buffer at `base`, where the guest put BAR0 (the
+ * core leaves it unmapped over RAM or below 1 MiB: a cleared BAR)
+ * @param {number} base
+ */
+VGAScreen.prototype.move_lfb = function(base)
+{
+    this.lfb_address = base >>> 0;
+    this.cpu.svga_move_lfb(this.lfb_address);
 };
 
 VGAScreen.prototype.set_state = function(state)
@@ -625,6 +639,7 @@ VGAScreen.prototype.set_state = function(state)
     this.dac_mask = state[62] === undefined ? 0xFF : state[62];
     this.character_map_select = state[63] === undefined ? 0 : state[63];
     this.font_page_ab_enabled = state[64] === undefined ? 0 : state[64];
+    this.move_lfb(state[65] === undefined ? VGA_LFB_ADDRESS : state[65]);
 
     this.screen.set_mode(this.graphical_mode);
 
