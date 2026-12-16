@@ -406,6 +406,17 @@ unsafe fn take_dirty_pages(region: &Region, mut f: impl FnMut(u32)) -> (u32, u32
     (min_offset, max_offset + 0xFFF)
 }
 
+/// take_dirty_pages for a region by its id (the core VGA's frame buffer: src/rust/cpu/vga.rs)
+pub unsafe fn take_region_dirty_pages(id: u32, f: impl FnMut(u32)) -> (u32, u32) {
+    match region(id) {
+        Some(region) => {
+            let region = *region;
+            take_dirty_pages(&region, f)
+        },
+        None => (u32::MAX, 0xFFF),
+    }
+}
+
 /// Convert the pages of the region written since the last call into its RGBA
 /// buffer (mmio_ram_allocate_pixels), as `bpp`-bit pixels, the first
 /// `first_pixel` of the region not shown (panning, page flipping). 8-bit

@@ -154,7 +154,7 @@ unsafe fn string_instruction(
     let mut phys_src = 0;
     let mut skip_dirty_page = false;
 
-    let mut movs_into_svga_lfb = false;
+    let mut movs_into_device_memory = false;
     let mut movs_reenter_fast_path = false;
 
     let count_until_end_of_page = if rep_fast {
@@ -162,8 +162,8 @@ unsafe fn string_instruction(
             Instruction::Movs => {
                 let (addr, skip) =
                     return_on_pagefault!(translate_address_write_and_can_skip_dirty(es + dst));
-                movs_into_svga_lfb = memory::in_svga_lfb(addr);
-                rep_fast = rep_fast && (!memory::in_mapped_range(addr) || movs_into_svga_lfb);
+                movs_into_device_memory = memory::in_device_memory(addr);
+                rep_fast = rep_fast && (!memory::in_mapped_range(addr) || movs_into_device_memory);
                 phys_dst = addr;
                 skip_dirty_page = skip;
             },
@@ -318,8 +318,8 @@ unsafe fn string_instruction(
                         phys_src -= (count_until_end_of_page - 1) * size_bytes as u32;
                         phys_dst -= (count_until_end_of_page - 1) * size_bytes as u32;
                     }
-                    if movs_into_svga_lfb {
-                        memory::memcpy_into_svga_lfb(
+                    if movs_into_device_memory {
+                        memory::memcpy_into_device_memory(
                             phys_src,
                             phys_dst,
                             count_until_end_of_page * size_bytes as u32,

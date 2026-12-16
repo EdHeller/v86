@@ -2,12 +2,12 @@
 #![allow(static_mut_refs)]
 
 // Safety of allow(static_mut_refs) in this file:
-// These following two globals are not passed anywhere, only built-in function are called on them
-static mut dirty_bitmap: Vec<u64> = Vec::new();
+// This global is not passed anywhere, only built-in function are called on it
 static mut dest_buffer: Vec<u32> = Vec::new();
 
 use crate::cpu::global_pointers;
 use crate::cpu::memory;
+use crate::cpu::mmio_ram;
 
 use std::ptr;
 
@@ -17,46 +17,17 @@ pub unsafe fn svga_allocate_dest_buffer(size: u32) -> u32 {
     dest_buffer.as_mut_ptr() as u32
 }
 
-pub unsafe fn set_dirty_bitmap_size(size: u32) { dirty_bitmap.resize(size as usize, 0); }
-
-pub unsafe fn mark_dirty(addr: u32) {
-    let page = (addr - memory::VGA_LFB_ADDRESS) >> 12;
-    dbg_assert!(((page >> 6) as usize) < dirty_bitmap.len());
-    *dirty_bitmap.get_unchecked_mut((page >> 6) as usize) |= 1 << (page & 63)
-}
-
+/// Every page of the frame buffer to be redrawn
 #[no_mangle]
-pub unsafe fn svga_mark_dirty() {
-    for v in dirty_bitmap.iter_mut() {
-        *v = u64::MAX
-    }
-}
+pub unsafe fn svga_mark_dirty() { mmio_ram::mmio_ram_mark_dirty(memory::VGA_REGION) }
 
+/// `f` with the offset of each page of the frame buffer (an mmio_ram region: src/rust/cpu/memory.rs) written
+/// since the last call, which forgets them; their byte range for the screen
 fn iter_dirty_pages(f: &dyn Fn(isize)) {
-    let mut min_off = u32::MAX;
-    let mut max_off = u32::MIN;
-
-    for (i, &word) in unsafe { dirty_bitmap.iter().enumerate() } {
-        if word == 0 {
-            continue;
-        }
-        for j in 0..64 {
-            if word & 1 << j == 0 {
-                continue;
-            }
-            let off = ((i << 6 | j) << 12) as isize;
-            dbg_assert!(off < unsafe { memory::vga_memory_size as isize });
-            if min_off == u32::MAX {
-                min_off = off as u32;
-            }
-            max_off = off as u32;
-            f(off);
-        }
-    }
-
+    let (min_off, max_off) = unsafe { mmio_ram::take_region_dirty_pages(memory::VGA_REGION, |off| f(off as isize)) };
     unsafe {
         *global_pointers::svga_dirty_bitmap_min_offset = min_off;
-        *global_pointers::svga_dirty_bitmap_max_offset = max_off + 0xFFF;
+        *global_pointers::svga_dirty_bitmap_max_offset = max_off;
     }
 }
 
@@ -158,7 +129,7 @@ pub unsafe fn svga_fill_pixel_buffer(bpp: u32, svga_dest_offset: u32) {
 
     //if cfg!(debug_assertions) {
     //    let mut pages = 0;
-    //    for &word in dirty_bitmap.iter() {
+    //    for &word in the region's bitmap {
     //        pages += word.count_ones();
     //    }
     //    dbg_log!(
@@ -169,7 +140,4 @@ pub unsafe fn svga_fill_pixel_buffer(bpp: u32, svga_dest_offset: u32) {
     //    );
     //}
 
-    for v in dirty_bitmap.iter_mut() {
-        *v = 0
-    }
 }

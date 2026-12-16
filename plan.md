@@ -935,3 +935,13 @@ Progress (branch `Vibe-Claude-rust-only`):
     JavaScript devices (plugins, graphics adapters) register through; it goes when those devices do.
   - buffer.js, browser/*, lib/filesystem.js's storage side: the host's side (fetch, files, IndexedDB): stays
     JavaScript by design (the page API's binds).
+- 2026-12-16 The core VGA's frame buffer is device memory (an mmio_ram region at 0xE0000000), as the display
+  adapter plugins' are: memory.rs's own LFB paths (in_svga_lfb in every read/write width, memcpy_into_svga_lfb,
+  VGA_LFB_HIDDEN/set_vga_lfb_hidden) and vga.rs's own dirty bitmap are gone; vga.rs takes the region's written pages
+  (mmio_ram::take_region_dirty_pages), the banked window and the memory clear address the region, Q35's ECAM hides
+  it through mmio_ram_reserve like any device memory, and rep movs's page-at-a-time fast path now covers every
+  writable region (the plugins' frame buffers too). First sub-step of handing src/vga.js to the plugins (see the
+  survey above). Checked: Linux's bochs DRM driver on the core VGA (i440FX and Q35): 3 MiB through /dev/fb0 read
+  back, the RGBA picture equal to the frame buffer after a full redraw, a 3-page write redrawing just rows 100-102,
+  a no-change frame drawing nothing, a snapshot round trip; the vmware_svga and bochs_vga plugins and virtio-gpu as
+  their baselines; tests/q35.mjs with SeaBIOS and UEFI; suites passed (VGA modes: 0 pixels differ).

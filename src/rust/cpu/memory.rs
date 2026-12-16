@@ -181,7 +181,6 @@ use crate::cpu::cpu::{
 };
 use crate::cpu::global_pointers::memory_size;
 use crate::cpu::ioapic;
-use crate::cpu::vga;
 use crate::cpu::mmio_ram;
 use crate::jit;
 use crate::page::Page;
@@ -216,23 +215,20 @@ pub static mut vga_mem8: *mut u8 = ptr::null_mut();
 #[allow(non_upper_case_globals)]
 pub static mut vga_memory_size: u32 = 0;
 
+/// The core VGA's frame buffer: device memory (mmio_ram) at VGA_LFB_ADDRESS, which keeps the pages written
+/// @return its memory, relative to the start of the wasm memory
 #[no_mangle]
 pub fn svga_allocate_memory(size: u32) -> u32 {
     unsafe {
         dbg_assert!(vga_mem8.is_null());
-    };
-    let layout = alloc::Layout::from_size_align(size as usize, 0x1000).unwrap();
-    let ptr = unsafe { alloc::alloc(layout) };
-    dbg_assert!(
-        size & (1 << 12 << 6) == 0,
-        "size not aligned to dirty_bitmap"
-    );
-    unsafe {
-        vga_mem8 = ptr;
+        let region = mmio_ram::mmio_ram_allocate(size);
+        dbg_assert!(region >= 0, "no device memory for the VGA frame buffer");
+        mmio_ram::mmio_ram_map(region as u32, VGA_LFB_ADDRESS);
+        VGA_REGION = region as u32;
+        vga_mem8 = mmio_ram::mmio_ram_backing(region as u32) as *mut u8;
         vga_memory_size = size;
-        vga::set_dirty_bitmap_size(size >> 12 >> 6);
-    };
-    ptr as u32
+        vga_mem8 as u32
+    }
 }
 
 /// Pages 0xC0..0xFF (0xC0000-0xFFFFF) whose i440FX PAM setting is read-only (01): reads come from
@@ -277,16 +273,10 @@ fn code_phys_slow(phys: u32) -> u32 {
 pub fn fetchable(phys: u32) -> bool { !in_mapped_range(phys) || phys >= unsafe { *memory_size } }
 
 pub const VGA_LFB_ADDRESS: u32 = 0xE0000000;
-/// The VGA's frame buffer at VGA_LFB_ADDRESS is not decoded (Q35's ECAM window is there)
-pub static mut VGA_LFB_HIDDEN: bool = false;
-#[no_mangle]
-pub unsafe fn set_vga_lfb_hidden(hidden: bool) {
-    VGA_LFB_HIDDEN = hidden;
-    crate::cpu::cpu::full_clear_tlb();
-}
-pub fn in_svga_lfb(addr: u32) -> bool {
-    addr >= VGA_LFB_ADDRESS && unsafe { vga_memory_size != 0 && !VGA_LFB_HIDDEN && addr <= VGA_LFB_ADDRESS + (vga_memory_size - 1) }
-}
+/// The core VGA's frame buffer (src/vga.js): an mmio_ram region, at VGA_LFB_ADDRESS
+pub static mut VGA_REGION: u32 = u32::MAX;
+/// Writable device memory (an mmio_ram region): rep movs copies into it a page at a time
+pub fn in_device_memory(addr: u32) -> bool { mmio_ram::contains_writable(addr) }
 
 
 // Guest RAM accesses. With cores in other instances and a host with a weaker memory order than x86's (the `seqcst` build) every aligned access is a sequentially
@@ -349,10 +339,7 @@ mod ram {
 #[no_mangle]
 pub fn read8(addr: u32) -> i32 {
     if in_mapped_range(addr) {
-        if in_svga_lfb(addr) {
-            unsafe { *vga_mem8.offset((addr - VGA_LFB_ADDRESS) as isize) as i32 }
-        }
-        else if let Some(host) = unsafe { mmio_ram::read_host(addr, 1) } {
+        if let Some(host) = unsafe { mmio_ram::read_host(addr, 1) } {
             unsafe { *host as i32 }
         }
         else if addr >= APIC_MEM_ADDRESS && addr < APIC_MEM_ADDRESS + APIC_MEM_SIZE {
@@ -374,13 +361,7 @@ pub fn read8_no_mmap_check(addr: u32) -> i32 { unsafe { ram::load8(mem8.offset(a
 #[no_mangle]
 pub fn read16(addr: u32) -> i32 {
     if in_mapped_range(addr) {
-        if in_svga_lfb(addr) {
-            unsafe {
-                ptr::read_unaligned(vga_mem8.offset((addr - VGA_LFB_ADDRESS) as isize) as *const u16)
-                    as i32
-            }
-        }
-        else if let Some(host) = unsafe { mmio_ram::read_host(addr, 2) } {
+        if let Some(host) = unsafe { mmio_ram::read_host(addr, 2) } {
             unsafe { ptr::read_unaligned(host as *const u16) as i32 }
         }
         else {
@@ -398,12 +379,7 @@ pub fn read16_no_mmap_check(addr: u32) -> i32 {
 #[no_mangle]
 pub fn read32s(addr: u32) -> i32 {
     if in_mapped_range(addr) {
-        if in_svga_lfb(addr) {
-            unsafe {
-                ptr::read_unaligned(vga_mem8.offset((addr - VGA_LFB_ADDRESS) as isize) as *const i32)
-            } // XXX
-        }
-        else if let Some(host) = unsafe { mmio_ram::read_host(addr, 4) } {
+        if let Some(host) = unsafe { mmio_ram::read_host(addr, 4) } {
             unsafe { ptr::read_unaligned(host as *const i32) }
         }
         else if addr >= APIC_MEM_ADDRESS && addr < APIC_MEM_ADDRESS + APIC_MEM_SIZE {
@@ -426,10 +402,7 @@ pub fn read32_no_mmap_check(addr: u32) -> i32 {
 
 pub unsafe fn read64s(addr: u32) -> i64 {
     if in_mapped_range(addr) {
-        if in_svga_lfb(addr) {
-            ptr::read_unaligned(vga_mem8.offset((addr - VGA_LFB_ADDRESS) as isize) as *const i64)
-        }
-        else if let Some(host) = mmio_ram::read_host(addr, 8) {
+        if let Some(host) = mmio_ram::read_host(addr, 8) {
             ptr::read_unaligned(host as *const i64)
         }
         else {
@@ -443,10 +416,7 @@ pub unsafe fn read64s(addr: u32) -> i64 {
 
 pub unsafe fn read128(addr: u32) -> reg128 {
     if in_mapped_range(addr) {
-        if in_svga_lfb(addr) {
-            ptr::read_unaligned(vga_mem8.offset((addr - VGA_LFB_ADDRESS) as isize) as *const reg128)
-        }
-        else if let Some(host) = mmio_ram::read_host(addr, 16) {
+        if let Some(host) = mmio_ram::read_host(addr, 16) {
             ptr::read_unaligned(host as *const reg128)
         }
         else {
@@ -550,24 +520,17 @@ pub unsafe fn memcpy_no_mmap_or_dirty_check(src_addr: u32, dst_addr: u32, count:
     )
 }
 
-pub unsafe fn memcpy_into_svga_lfb(src_addr: u32, dst_addr: u32, count: u32) {
+/// A page's worth or less of RAM copied into writable device memory (rep movs's fast path; mmio_ram's pages are
+/// marked written)
+pub unsafe fn memcpy_into_device_memory(src_addr: u32, dst_addr: u32, count: u32) {
     dbg_assert!(src_addr < *memory_size);
-    dbg_assert!(in_svga_lfb(dst_addr));
     dbg_assert!(Page::page_of(dst_addr) == Page::page_of(dst_addr + count - 1));
-    vga::mark_dirty(dst_addr);
-    ptr::copy_nonoverlapping(
-        mem8.offset(src_addr as isize),
-        vga_mem8.offset((dst_addr - VGA_LFB_ADDRESS) as isize),
-        count as usize,
-    )
+    let host = mmio_ram::write_host(dst_addr, count).unwrap();
+    ptr::copy_nonoverlapping(mem8.offset(src_addr as isize), host, count as usize)
 }
 
 pub unsafe fn mmap_write8(addr: u32, value: i32) {
-    if in_svga_lfb(addr) {
-        vga::mark_dirty(addr);
-        *vga_mem8.offset((addr - VGA_LFB_ADDRESS) as isize) = value as u8
-    }
-    else if let Some(host) = mmio_ram::write_host(addr, 1) {
+    if let Some(host) = mmio_ram::write_host(addr, 1) {
         *host = value as u8
     }
     else {
@@ -575,14 +538,7 @@ pub unsafe fn mmap_write8(addr: u32, value: i32) {
     }
 }
 pub unsafe fn mmap_write16(addr: u32, value: i32) {
-    if in_svga_lfb(addr) {
-        vga::mark_dirty(addr);
-        ptr::write_unaligned(
-            vga_mem8.offset((addr - VGA_LFB_ADDRESS) as isize) as *mut u16,
-            value as u16,
-        )
-    }
-    else if let Some(host) = mmio_ram::write_host(addr, 2) {
+    if let Some(host) = mmio_ram::write_host(addr, 2) {
         ptr::write_unaligned(host as *mut u16, value as u16)
     }
     else {
@@ -590,14 +546,7 @@ pub unsafe fn mmap_write16(addr: u32, value: i32) {
     }
 }
 pub unsafe fn mmap_write32(addr: u32, value: i32) {
-    if in_svga_lfb(addr) {
-        vga::mark_dirty(addr);
-        ptr::write_unaligned(
-            vga_mem8.offset((addr - VGA_LFB_ADDRESS) as isize) as *mut i32,
-            value,
-        )
-    }
-    else if let Some(host) = mmio_ram::write_host(addr, 4) {
+    if let Some(host) = mmio_ram::write_host(addr, 4) {
         ptr::write_unaligned(host as *mut i32, value)
     }
     else if addr >= APIC_MEM_ADDRESS && addr < APIC_MEM_ADDRESS + APIC_MEM_SIZE {
@@ -613,14 +562,7 @@ pub unsafe fn mmap_write32(addr: u32, value: i32) {
     }
 }
 pub unsafe fn mmap_write64(addr: u32, value: u64) {
-    if in_svga_lfb(addr) {
-        vga::mark_dirty(addr);
-        ptr::write_unaligned(
-            vga_mem8.offset((addr - VGA_LFB_ADDRESS) as isize) as *mut u64,
-            value,
-        )
-    }
-    else if let Some(host) = mmio_ram::write_host(addr, 8) {
+    if let Some(host) = mmio_ram::write_host(addr, 8) {
         ptr::write_unaligned(host as *mut u64, value)
     }
     else {
@@ -628,18 +570,7 @@ pub unsafe fn mmap_write64(addr: u32, value: u64) {
     }
 }
 pub unsafe fn mmap_write128(addr: u32, v0: u64, v1: u64) {
-    if in_svga_lfb(addr) {
-        vga::mark_dirty(addr);
-        ptr::write_unaligned(
-            vga_mem8.offset((addr - VGA_LFB_ADDRESS) as isize) as *mut u64,
-            v0,
-        );
-        ptr::write_unaligned(
-            vga_mem8.offset((addr - VGA_LFB_ADDRESS + 8) as isize) as *mut u64,
-            v1,
-        )
-    }
-    else if let Some(host) = mmio_ram::write_host(addr, 16) {
+    if let Some(host) = mmio_ram::write_host(addr, 16) {
         ptr::write_unaligned(host as *mut u64, v0);
         ptr::write_unaligned(host.add(8) as *mut u64, v1);
     }

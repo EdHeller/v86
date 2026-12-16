@@ -1164,11 +1164,12 @@ pub unsafe fn dispi_port_write(port: i32, value: i32) {
 pub unsafe fn banked_serves(addr: u32) -> bool {
     (0xA0000..0xC0000).contains(&addr) && vga().present != 0 && vga().svga_enabled != 0 && !super::parallel::WORKER
 }
+/// (the frame buffer itself, wherever it is decoded: an mmio_ram region)
 pub unsafe fn banked_read8(addr: u32) -> i32 {
-    super::memory::read8((addr - 0xA0000 | svga().bank_offset as u32).wrapping_add(super::memory::VGA_LFB_ADDRESS))
+    super::mmio_ram::mmio_ram_read8(super::memory::VGA_REGION, addr - 0xA0000 | svga().bank_offset as u32)
 }
 pub unsafe fn banked_write8(addr: u32, value: i32) {
-    super::memory::write8((addr - 0xA0000 | svga().bank_offset as u32).wrapping_add(super::memory::VGA_LFB_ADDRESS), value)
+    super::mmio_ram::mmio_ram_write8(super::memory::VGA_REGION, addr - 0xA0000 | svga().bank_offset as u32, value)
 }
 
 // The display's layout from the registers (what vga.js update_vga_size, update_layers and update_vertical_retrace
