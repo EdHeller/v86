@@ -5174,7 +5174,7 @@ pub unsafe fn device_raise_irq(i: u8) {
 /// A PCI interrupt line of the Q35 chipset: the PIRQ's ISA IRQ at the PIC
 /// (none if negative) and its IOAPIC input (16 to 23)
 #[no_mangle]
-unsafe fn device_set_pci_irq(pic_irq: i32, gsi: i32, level: bool) {
+pub unsafe fn device_set_pci_irq(pic_irq: i32, gsi: i32, level: bool) {
     if pic_irq >= 0 && pic_irq < 16 {
         if level { pic::set_irq(pic_irq as u8) } else { pic::clear_irq(pic_irq as u8) }
     }

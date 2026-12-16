@@ -318,7 +318,68 @@ pub unsafe fn pci_update_pam() {
 static mut Q35: bool = false;
 
 #[no_mangle]
-pub unsafe fn pci_set_q35(q35: bool) { Q35 = q35; }
+pub unsafe fn pci_set_q35(q35: bool) {
+    Q35 = q35;
+    Q35_RCBA = [0; RCBA_SIZE];
+    Q35_LEVELS = [-1; 256];
+}
+
+// Q35's interrupt routing (was src/q35.js irq_route/set_intx/reroute): devices 0-24 rotate their pins over PIRQE-H,
+// devices 25-31 go through the root complex register block's route registers (default INTA-D to PIRQA-D); PIRQn
+// is IOAPIC input 16 + n, and the ISA IRQ in its route register (the LPC bridge's 0x60-0x63, 0x68-0x6B) at the PIC.
+
+const RCBA_SIZE: usize = 0x4000;
+const LPC_BDF: usize = 0x1F << 3;
+const LPC_PIRQA_ROUT: usize = 0x60;
+const LPC_PIRQE_ROUT: usize = 0x68;
+const LPC_PIRQ_ROUT_DISABLED: u8 = 0x80;
+/// the root complex register block (src/q35.js maps it and writes it)
+static mut Q35_RCBA: [u8; RCBA_SIZE] = [0; RCBA_SIZE];
+/// the pin each function asserts, or -1
+static mut Q35_LEVELS: [i8; 256] = [-1; 256];
+
+#[no_mangle]
+pub fn pci_q35_rcba_addr() -> u32 { &raw mut Q35_RCBA as u32 }
+
+fn config_byte(bdf: usize, offset: usize) -> u8 { (pci().spaces[bdf][offset >> 2] >> ((offset & 3) * 8)) as u8 }
+
+/// Where pin (0 to 3) of a function on bus 0 goes: (the PIC's IRQ or -1, the IOAPIC's input)
+unsafe fn q35_route(bdf: usize, pin: i32) -> (i32, i32) {
+    let slot = (bdf >> 3) as i32;
+    let dir = match slot {
+        31 => Some(0x3140),
+        29 => Some(0x3144),
+        28 => Some(0x3146),
+        27 => Some(0x3148),
+        26 => Some(0x314C),
+        25 => Some(0x3150),
+        _ => None,
+    };
+    let pirq = if slot <= 24 {
+        4 + (slot + pin) % 4
+    }
+    else if let Some(offset) = dir {
+        (Q35_RCBA[offset] as i32 | (Q35_RCBA[offset + 1] as i32) << 8) >> (pin << 2) & 7
+    }
+    else {
+        4 + pin
+    };
+    let rout = config_byte(LPC_BDF, if pirq < 4 { LPC_PIRQA_ROUT + pirq as usize } else { LPC_PIRQE_ROUT + pirq as usize - 4 });
+    (if rout & LPC_PIRQ_ROUT_DISABLED != 0 { -1 } else { (rout & 0x0F) as i32 }, 16 + pirq)
+}
+
+/// The routing changed (the LPC bridge's route registers, the RCBA's): asserted lines go to their new IRQs too
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub unsafe fn pci_q35_reroute() {
+    for bdf in 0..256 {
+        let pin = Q35_LEVELS[bdf];
+        if pin >= 0 {
+            let (pic, gsi) = q35_route(bdf, pin as i32);
+            super::cpu::device_set_pci_irq(pic, gsi, true);
+        }
+    }
+}
 
 pub unsafe fn is_q35() -> bool { Q35 }
 
@@ -326,6 +387,14 @@ pub unsafe fn is_q35() -> bool { Q35 }
 /// 00:01.0), as PCI.raise_irq / lower_irq in src/pci.js
 pub unsafe fn set_irq(bdf: usize, level: bool) {
     let p = pci();
+    if Q35 {
+        // the interrupt pin register (1 INTA .. 4 INTD)
+        let pin = ((p.spaces[bdf][0x3C >> 2] >> 8 & 0xFF) - 1 & 3) as i32;
+        Q35_LEVELS[bdf] = if level { pin as i8 } else { -1 };
+        let (pic, gsi) = q35_route(bdf, pin);
+        super::cpu::device_set_pci_irq(pic, gsi, level);
+        return;
+    }
     let pin = (p.spaces[bdf][0x3C >> 2] >> 8 & 0xFF) as i32;
     // (raise: (pin - 1) + (device - 1); lower: pin + device - 2: the same)
     let device = (bdf >> 3) as i32;

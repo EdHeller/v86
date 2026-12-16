@@ -84,7 +84,9 @@ export function Q35(cpu, pci)
     this.lpc_space = pci.register_device(this.lpc);
     this.lpc_space8 = pci.space8(this.lpc.pci_id);
 
-    this.rcba = new Uint8Array(RCBA_SIZE);
+    // the root complex register block and the interrupt routing are the core's (src/rust/cpu/pci.rs q35_route)
+    const rcba_addr = cpu.wm.exports["pci_q35_rcba_addr"]() >>> 0;
+    Object.defineProperty(this, "rcba", { get: () => new Uint8Array(cpu.wasm_memory.buffer, rcba_addr, RCBA_SIZE) });
     for(const offset of Object.values(RCBA_DIR))
     {
         this.rcba[offset] = RCBA_DIR_DEFAULT & 0xFF;
@@ -94,8 +96,6 @@ export function Q35(cpu, pci)
     this.ecam_base = -1;
     /** the ECAM window is mapped in 128 KiB blocks once and stays (its base moves rarely) */
     this.ecam_mapped = new Set();
-    /** asserted INTx lines: pci_id -> pin */
-    this.levels = new Map();
 }
 
 /** Whether a write at [offset, offset + size) touches [first, end) */
@@ -168,7 +168,7 @@ Q35.prototype.lpc_config_written = function(offset, size)
             this.lpc_space8[LPC_PIRQA_ROUT + i] &= 0x8F;
             this.lpc_space8[LPC_PIRQE_ROUT + i] &= 0x8F;
         }
-        this.reroute();
+        this.cpu.wm.exports["pci_q35_reroute"]();
     }
     if(touches(offset, size, LPC_RCBA, LPC_RCBA + 4))
     {
@@ -197,55 +197,12 @@ Q35.prototype.update_rcba = function()
 Q35.prototype.rcba_write = function(offset, value)
 {
     this.rcba[offset] = value;
-    if(offset >= 0x3140 && offset < 0x3154) this.reroute();
-};
-
-/**
- * Where pin (0 to 3) of a function on bus 0 goes
- * @return {{pic: number, gsi: number}}
- */
-Q35.prototype.irq_route = function(pci_id, pin)
-{
-    const slot = pci_id >> 3;
-    let pirq;
-    if(slot <= 24)
-    {
-        pirq = 4 + (slot + pin) % 4;
-    }
-    else if(RCBA_DIR[slot] !== undefined)
-    {
-        const offset = RCBA_DIR[slot];
-        pirq = (this.rcba[offset] | this.rcba[offset + 1] << 8) >> (pin << 2) & 7;
-    }
-    else
-    {
-        pirq = 4 + pin;
-    }
-    const rout = this.lpc_space8[pirq < 4 ? LPC_PIRQA_ROUT + pirq : LPC_PIRQE_ROUT + pirq - 4];
-    return { pic: rout & LPC_PIRQ_ROUT_DISABLED ? -1 : rout & 0x0F, gsi: 16 + pirq };
-};
-
-/** @param {number} pci_id @param {number} pin @param {boolean} level */
-Q35.prototype.set_intx = function(pci_id, pin, level)
-{
-    if(level) this.levels.set(pci_id, pin); else this.levels.delete(pci_id);
-    const route = this.irq_route(pci_id, pin);
-    this.cpu.device_set_pci_irq(route.pic, route.gsi, level);
-};
-
-/** The routing changed: asserted lines move to their new IRQs */
-Q35.prototype.reroute = function()
-{
-    for(const [pci_id, pin] of this.levels)
-    {
-        const route = this.irq_route(pci_id, pin);
-        this.cpu.device_set_pci_irq(route.pic, route.gsi, true);
-    }
+    if(offset >= 0x3140 && offset < 0x3154) this.cpu.wm.exports["pci_q35_reroute"]();
 };
 
 Q35.prototype.get_state = function()
 {
-    return [this.rcba];
+    return [this.rcba.slice()];
 };
 
 Q35.prototype.set_state = function(state)

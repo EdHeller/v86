@@ -349,7 +349,7 @@ export function VirtIO(cpu, options)
     /** @type {Object} the device whose model is the core's (it answers the core's requests for its backend) */
     this.model = null;
     const exports = cpu.wm && cpu.wm.exports;
-    if(exports && exports["virtio_pci_new"] && options.capability_bar === undefined && !(cpu.devices.pci && cpu.devices.pci.q35))
+    if(exports && exports["virtio_pci_new"] && options.capability_bar === undefined)
     {
         const index = exports["virtio_pci_new"]();
         if(index >= 0) this.use_core(index, options);

@@ -4,7 +4,7 @@
 // the device models (for now), their device-specific configuration and the snapshot format: its fields are accessors
 // of the ones here (Fields), and what a device has to do is asked of JavaScript (js::virtio_event): a notification of
 // a queue, a reset, DRIVER_OK; the device-specific configuration's accesses through js::virtio_config. The display
-// adapters' functions (capabilities in a memory BAR) and Q35 run virtio.js's own transport.
+// adapters' functions (capabilities in a memory BAR) run virtio.js's own transport.
 
 use crate::cpu::cpu::js;
 
@@ -148,10 +148,10 @@ pub unsafe fn find(port: i32) -> Option<(usize, usize, u32)> {
     None
 }
 
-/// Whether a port is one of the transport's here (not in vCPU workers, not on Q35: virtio.js answers there)
+/// Whether a port is one of the transport's here (not in vCPU workers)
 #[inline]
 pub unsafe fn serves(port: i32) -> bool {
-    USED != 0 && !super::parallel::WORKER && !super::pci::is_q35() && find(port).is_some()
+    USED != 0 && !super::parallel::WORKER && find(port).is_some()
 }
 
 unsafe fn common_read(d: usize, field: usize) -> i32 {

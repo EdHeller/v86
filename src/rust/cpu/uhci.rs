@@ -2,8 +2,7 @@
 // schedule, a frame of 1 ms of the machine clock at a time (the frame list's entry, its queue heads and transfer
 // descriptors in guest memory). The devices stay JavaScript (src/usb/usb_device.js: the tablet, the USB stick):
 // each transaction is one call (usb_transaction) to the device that has the TD's address on an enabled port.
-// uhci.js keeps the devices, attaching them, the PCI function and the snapshot format; it serves on i440FX
-// machines (Q35's interrupt routing is JavaScript's: there uhci.js runs the controller itself).
+// uhci.js keeps the devices, attaching them, the PCI function and the snapshot format.
 
 use crate::cpu::cpu::js;
 use crate::cpu::global_pointers::memory_size;
@@ -494,7 +493,7 @@ impl Uhci {
 #[inline]
 unsafe fn offset_of(port: i32) -> Option<i32> {
     let u = uhci();
-    if u.present == 0 || super::parallel::WORKER || super::pci::is_q35() {
+    if u.present == 0 || super::parallel::WORKER {
         return None;
     }
     if port >= u.io_base && port < u.io_base + IO_SIZE {
@@ -590,7 +589,7 @@ pub unsafe fn uhci_update_irq() { uhci().update_irq() }
 /// The schedule's timer, from the core's timer pass
 pub unsafe fn timer(now: f64) -> f64 {
     let u = uhci();
-    if u.present == 0 || super::pci::is_q35() {
+    if u.present == 0 {
         return 100.0;
     }
     u.timer(now)

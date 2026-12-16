@@ -752,3 +752,9 @@ Progress (branch `Vibe-Claude-rust-only`):
   ISOLINUX's loading after a restore under load; Vibe-Claude-rust 0 in 48 (too few runs to tell the rates apart). The
   case saves 2 s after start, so where in the boot it saves varies with the host's load. To do: save at a fixed guest
   point and compare the state each core module saves with what it holds (which state is missing from snapshots).
+- 2026-12-16 Q35's interrupt routing is the core's (pci.rs q35_route, pci_q35_reroute, the RCBA block in the core's
+  memory; set_irq routes through it on Q35), so the first NE2000, the UHCI controller and the virtio PCI transport run
+  in the core on Q35 machines too (they ran in JavaScript there). q35.js keeps the MCH/LPC functions' hooks, ECAM and
+  RCBA mapping. Checked: buildroot on Q35 with ne2k or virtio-net and a virtio console: lspci, the NIC up, the
+  interrupt counts and a snapshot's /proc/ioports identical to Vibe-Claude-rust. (tests/q35.mjs, with Alpine and the
+  IOAPIC inputs 16-23, needs images not here: not run.)

@@ -671,29 +671,13 @@ PCI.prototype.set_io_bars = function(bar, from, to)
 
 PCI.prototype.raise_irq = function(pci_id)
 {
-    var space = this.device_spaces[pci_id];
-    dbg_assert(space);
-
-    if(this.q35)
-    {
-        this.q35.set_intx(pci_id, (space[0x3C >>> 2] >> 8 & 0xFF) - 1 & 3, true);
-        return;
-    }
-
-    // (the PIIX3's routing through the ISA bridge's PIRQ registers: src/rust/cpu/pci.rs)
+    dbg_assert(this.device_spaces[pci_id]);
+    // (the PIIX3's routing through the ISA bridge's PIRQ registers, or Q35's: src/rust/cpu/pci.rs)
     this.cpu.wm.exports["pci_set_irq"](pci_id, true);
 };
 
 PCI.prototype.lower_irq = function(pci_id)
 {
-    var space = this.device_spaces[pci_id];
-    dbg_assert(space);
-
-    if(this.q35)
-    {
-        this.q35.set_intx(pci_id, (space[0x3C >>> 2] >> 8 & 0xFF) - 1 & 3, false);
-        return;
-    }
-
+    dbg_assert(this.device_spaces[pci_id]);
     this.cpu.wm.exports["pci_set_irq"](pci_id, false);
 };

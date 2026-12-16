@@ -1,7 +1,7 @@
 // NE2000 (RTL8029 on PCI) network card: the register pages, the 32 KiB buffer memory and its remote DMA (the data
 // port), transmitting (the frame to JavaScript: js::ne2k_send) and receiving (the address filter, the ring, the
 // packet header). Was src/ne2k.js, which keeps the bus (frames to and from the host's network), the MAC address
-// translation of snapshots and the snapshot format, on the state here. Machines with the Q35 chipset (its interrupt routing is JavaScript's) run the device in JavaScript.
+// translation of snapshots and the snapshot format, on the state here.
 
 use crate::cpu::cpu::js;
 
@@ -212,7 +212,7 @@ impl Ne2k {
 #[inline]
 unsafe fn register(port: i32) -> Option<i32> {
     let n = ne2k();
-    if n.present == 0 || super::parallel::WORKER || super::pci::is_q35() {
+    if n.present == 0 || super::parallel::WORKER {
         return None;
     }
     // (the card answers at its ISA port, and at its BAR when the BIOS moved it above 0x1000, as src/pci.js does)

@@ -117,7 +117,7 @@ export function device_handle(cpu, owner)
 
         // the core's UHCI controller (src/rust/cpu/uhci.rs), on i440FX machines: on Q35 the interrupt routing is
         // JavaScript's and the plugin runs its own
-        "core_uhci": cpu.devices.pci && cpu.devices.pci.q35 ? null : {
+        "core_uhci": {
             "init": (io_base, pci_id) => cpu.wm.exports["uhci_init"](io_base, pci_id),
             "attach": (port, attached, low_speed) => cpu.wm.exports["uhci_attach"](port, attached, low_speed),
             "reset": () => cpu.wm.exports["uhci_reset"](),

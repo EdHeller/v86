@@ -327,8 +327,8 @@ export function Ne2k(cpu, bus, preserve_mac_from_state_image, mac_address_transl
     // The first card's registers, MAC address and buffer memory are in the core (struct Ne2k in src/rust/cpu/ne2k.rs),
     // which answers its ports; here they are accessors and views (made again when the module's memory grows).
     // Transmitting and receiving stay here. Further cards are JavaScript's alone.
-    /** The core transmits and receives (the first card on i440FX; on Q35 the interrupt routing is JavaScript's) */
-    this.core = this.id === 0 && !(this.pci && this.pci.q35);
+    /** The core transmits and receives (the first card) */
+    this.core = this.id === 0;
 
     if(this.id === 0)
     {
