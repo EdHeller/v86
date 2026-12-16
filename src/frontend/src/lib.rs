@@ -13,6 +13,8 @@ use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
+mod screen;
+
 /// src/const.js WASM_TABLE_SIZE and WASM_TABLE_OFFSET: the JIT's modules go into the table from the offset
 const WASM_TABLE_SIZE: u32 = 12000;
 const WASM_TABLE_OFFSET: u32 = 1024;
@@ -24,6 +26,8 @@ const BOOT_ORDER_CD_FIRST: i32 = 0x123;
 const MMAP_BLOCK_SIZE: u32 = 1 << 17;
 /// src/rust/cpu/global_pointers.rs memory_size (src/cpu.js: view(Uint32Array, memory, 812, 1))
 const MEMORY_SIZE_ADDRESS: u32 = 812;
+/// src/cpu.js: the VGA's memory unless the settings say otherwise
+const VGA_MEMORY_SIZE: u32 = 8 << 20;
 
 /// What the imports reach once the core is instantiated
 struct Core {
@@ -100,6 +104,9 @@ pub struct Machine {
     /// the import closures: alive as long as the core may call them
     _imports: Vec<JsValue>,
     serial: Vec<u8>,
+    /// the screen as the core's VGA last reported it: graphical, and columns and rows (text) or width and height
+    graphical: bool,
+    size: (u32, u32),
 }
 
 #[wasm_bindgen]
@@ -143,7 +150,7 @@ impl Machine {
         *shared.borrow_mut() = Some(Core { exports: exports.clone(), memory, table, jit_imports,
             bios: bytes("bios"), vga_bios: bytes("vga_bios") });
 
-        let machine = Machine { core: shared, _imports: closures, serial: Vec::new() };
+        let machine = Machine { core: shared, _imports: closures, serial: Vec::new(), graphical: false, size: (80, 25) };
         machine.setup(&config)?;
         Ok(machine)
     }
@@ -153,7 +160,56 @@ impl Machine {
     pub fn run_slice(&mut self) -> f64 {
         let t = self.call("main_loop", &[]).as_f64().unwrap_or(0.0);
         self.drain_serial();
+        self.sync_screen();
         t
+    }
+
+    /// Whether the screen is graphical (else text)
+    pub fn screen_graphical(&self) -> bool { self.graphical }
+
+    /// The screen's size: columns and rows in text mode, width and height in pixels in graphical modes
+    pub fn screen_size(&self) -> Vec<u32> { vec![self.size.0, self.size.1] }
+
+    /// The text screen's rows (code page 437 as Unicode), empty in graphical modes
+    pub fn screen_text(&self) -> Vec<String> {
+        if self.graphical {
+            return Vec::new();
+        }
+        let (cols, rows) = (self.size.0 as usize, self.size.1 as usize);
+        let mut grid = vec![vec![' '; cols]; rows];
+        let count = self.call("vga_text_cells", &[num(1.0), num(0.0)]).as_f64().unwrap_or(0.0) as u32;
+        let at = self.call("vga_text_cells_addr", &[]).as_f64().unwrap() as u32;
+        let cells = js_sys::Int32Array::new_with_byte_offset_and_length(&self.memory(), at, 6 * count).to_vec();
+        for cell in cells.chunks(6) {
+            let (row, col, chr) = (cell[0] as usize, cell[1] as usize, cell[2] as u8);
+            if row < rows && col < cols {
+                grid[row][col] = if chr == 0 { ' ' } else { screen::cp437(chr) };
+            }
+        }
+        grid.into_iter().map(|row| row.into_iter().collect::<String>().trim_end().to_string()).collect()
+    }
+
+    /// Scan codes (set 1, as src/browser/keyboard.js sends them) to the keyboard
+    pub fn send_scancodes(&self, codes: &[u8]) {
+        for &code in codes {
+            self.call("ps2_kbd_send_code", &[num(code as f64)]);
+        }
+    }
+
+    /// Text typed on a US keyboard: each character's key pressed and released (with shift where it needs it).
+    /// Characters without a key are skipped.
+    pub fn send_text(&self, text: &str) {
+        for c in text.chars() {
+            if let Some((code, shift)) = screen::scancode(c) {
+                if shift {
+                    self.send_scancodes(&[screen::LEFT_SHIFT]);
+                }
+                self.send_scancodes(&[code, code | 0x80]);
+                if shift {
+                    self.send_scancodes(&[screen::LEFT_SHIFT | 0x80]);
+                }
+            }
+        }
     }
 
     /// The bytes the guest wrote to COM1 since the last call
@@ -265,6 +321,12 @@ impl Machine {
         // the floppy controller, no drives (CMOS 0x10)
         self.call("fdc_init", &[]);
         self.call("cmos_write", &[num(0x10 as f64), num(0.0)]);
+        // the VGA (src/vga.js VGAScreen): its planar memory and register ports, the SVGA memory
+        self.call("vga_legacy_init", &[]);
+        self.call("vga_regs_init", &[]);
+        self.call("svga_allocate_memory", &[num(VGA_MEMORY_SIZE as f64)]);
+        // (its PCI function, whose ROM is the VGA BIOS that SeaBIOS runs)
+        self.call("pci_add_vga_function", &[num(VGA_MEMORY_SIZE as f64)]);
 
         // the ports the core leaves to its host (src/io.js's table, src/rust/cpu/ports.rs): the rest get the empty
         // port's value in the core, without a call. 0x64 and 0xCF8/0xCF9 for the resets, 0x511 fw_cfg's data
@@ -284,6 +346,47 @@ impl Machine {
     }
 
     /// COM1's output since the last slice (src/uart.js drain)
+    /// What the VGA's register writes changed for the display (src/vga.js sync_from_core): the mode and the size
+    fn sync_screen(&mut self) {
+        let buffer = self.memory();
+        let regs_at = self.call("get_vga_regs_addr", &[]).as_f64().unwrap() as u32;
+        let events_view = js_sys::Int32Array::new_with_byte_offset_and_length(&buffer, regs_at + 4 * screen::REGS_EVENTS, 1);
+        let events = events_view.get_index(0);
+        if events == 0 {
+            return;
+        }
+        events_view.set_index(0, 0);
+        let svga_at = self.call("get_svga_addr", &[]).as_f64().unwrap() as u32;
+        let svga = js_sys::Int32Array::new_with_byte_offset_and_length(&buffer, svga_at, screen::SVGA_ANSWER + 8);
+        if events & screen::EVENT_MODE != 0 {
+            let legacy_at = self.call("get_vga_legacy_addr", &[]).as_f64().unwrap() as u32;
+            let legacy = js_sys::Int32Array::new_with_byte_offset_and_length(&buffer, legacy_at, 8);
+            self.graphical = legacy.get_index(screen::LEGACY_GRAPHICAL_MODE) != 0;
+        }
+        if events & screen::EVENT_SVGA_SIZE != 0 {
+            self.graphical = true;
+            let s = svga.to_vec();
+            self.size = (s[2] as u32, s[3] as u32);
+        }
+        if events & screen::EVENT_SIZE != 0 {
+            let kind = self.call("vga_update_size", &[]).as_f64().unwrap_or(0.0) as i32;
+            let answer = svga.to_vec();
+            let a = &answer[screen::SVGA_ANSWER as usize..];
+            if kind == 1 {
+                self.graphical = false;
+                svga.set_index(screen::SVGA_MAX_COLS, a[0]);
+                svga.set_index(screen::SVGA_MAX_ROWS, a[1]);
+                self.size = (a[0] as u32, a[1] as u32);
+            }
+            else if kind == 2 {
+                self.graphical = true;
+                svga.set_index(screen::SVGA_SCREEN_WIDTH, a[0]);
+                svga.set_index(screen::SVGA_SCREEN_HEIGHT, a[1]);
+                self.size = (a[0] as u32, a[1] as u32);
+            }
+        }
+    }
+
     fn drain_serial(&mut self) {
         let at = self.call("get_uart_addr", &[num(0.0)]).as_f64().unwrap() as u32;
         let buffer = self.memory();

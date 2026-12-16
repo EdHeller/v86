@@ -59,6 +59,28 @@ unsafe fn add_plain_function(bdf: usize, header: &[u8; 64]) {
     pci_set_rom(bdf as i32, 0, 0);
 }
 
+/// BAR kinds (Bars::kind): 1 fixed, 2 moved by its device in JavaScript (on_move), 3 moved by the core
+const KIND_CORE_MOVES: u8 = 3;
+
+/// The VGA's function as src/vga.js registers it (00:12.0, BAR0 its linear frame buffer of `vga_memory_size` bytes
+/// at VGA_LFB_ADDRESS, the VGA BIOS as its expansion ROM), for a host without src/vga.js (the Rust front end,
+/// src/frontend): the core moves the frame buffer when the guest moves BAR0
+#[no_mangle]
+pub unsafe fn pci_add_vga_function(vga_memory_size: u32) {
+    const BDF: usize = 0x12 << 3;
+    let lfb = super::memory::VGA_LFB_ADDRESS;
+    let mut space = [0u8; 64];
+    space[..16].copy_from_slice(&[0x34, 0x12, 0x11, 0x11, 0x03, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00]);
+    space[16..32].copy_from_slice(&[0x08, (lfb >> 8) as u8, (lfb >> 16) as u8, (lfb >> 24) as u8,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xbf, 0xfe, 0x00, 0x00, 0x00, 0x00]);
+    space[44..48].copy_from_slice(&[0xf4, 0x1a, 0x00, 0x11]);
+    space[48..52].copy_from_slice(&[0x00, 0x00, 0xbe, 0xfe]);
+    add_plain_function(BDF, &space);
+    pci_set_bar(BDF as i32, 0, vga_memory_size as i32, false);
+    bars().kind[BDF][0] = KIND_CORE_MOVES;
+    pci_set_rom(BDF as i32, 0x10000, 0xFEB00000u32 as i32);
+}
+
 /// The i440FX's own functions (src/pci.js registers them as its devices 0 and 8): 00:00.0 the 82441FX PMC host
 /// bridge, with PAM0 0x10 (the BIOS at 0xF0000 readable from RAM: SeaBIOS's make_bios_writable_intel), and 00:01.0 the
 /// 82371SB PIIX3 ISA bridge
@@ -215,6 +237,12 @@ unsafe fn bar_write(bdf: usize, offset: usize, mut written: i32) {
             if io == 0 {
                 space[at] = written;
             }
+        }
+        else if io == 0 && b.kind[bdf][nr] == KIND_CORE_MOVES {
+            // a memory BAR whose device is the core's: moved here (the VGA's frame buffer, pci_add_vga_function)
+            let base = written & !0xF;
+            space[at] = base | space[at] & 0xF;
+            super::memory::svga_move_lfb(base as u32);
         }
         else if io == 0 {
             // a memory BAR stays where it was registered

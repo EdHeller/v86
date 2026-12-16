@@ -982,3 +982,12 @@ Progress (branch `Vibe-Claude-rust-only`):
   empty one the front end added replaced it: "No bootable device"). The test yields to the event loop on every
   slice (the JIT's modules compile asynchronously). The core and the main build are unchanged by this step.
   Next: the screen (VGA text and graphics into a canvas), keyboard and mouse, then the page API (task #5).
+- 2026-12-16 The Rust front end's screen and keyboard: the core's VGA set up from src/frontend (vga_legacy_init,
+  vga_regs_init, svga_allocate_memory, and new pci_add_vga_function in src/rust/cpu/pci.rs: the VGA's PCI function
+  as src/vga.js registers it, so SeaBIOS runs the VGA BIOS from its ROM; BAR0 is a new kind, moved by the core
+  itself through svga_move_lfb). Machine.screen_text / screen_size / screen_graphical follow the core's size events
+  (src/vga.js sync_from_core); send_text / send_scancodes type through ps2_kbd_send_code (set 1, US layout).
+  tests/frontend/vga_boot.mjs: buildroot's shell on the 80x25 text screen in 1.9 s, a typed command's output read
+  back from the screen. The JS path is unchanged (it keeps registering src/vga.js's function). Checked: all wasm
+  builds, buildroot to the shell (2.2 s), suites passed (107 ok/1 known, 15659/15659, api, devices, VGA modes),
+  serial_boot.mjs. Next: graphical modes into pixels (vga_replot / vga_redraw / vga_svga8_fill), then a page.
