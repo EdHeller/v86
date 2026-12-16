@@ -394,27 +394,8 @@ PCI.prototype.config_read8 = function(bdf, offset)
 
 PCI.prototype.update_pam = function()
 {
-    const space = new Uint8Array(this.memory.buffer, this.space_base, 256);
-    // PAM0 to PAM6: the i440FX's at 0x59, the Q35 MCH's at 0x90
-    const pam = this.q35 ? 0x90 : 0x59;
-    let lo = 0, hi = 0;
-    const set_region = (address, pam) => {
-        if(pam === 1)
-        {
-            for(let page = address >> 12; page < (address >> 12) + (address === 0xF0000 ? 16 : 4); page++)
-            {
-                const bit = page - 0xC0;
-                if(bit < 32) lo |= 1 << bit; else hi |= 1 << (bit - 32);
-            }
-        }
-    };
-    set_region(0xF0000, space[pam] >> 4 & 3);
-    for(let i = 0; i < 6; i++)
-    {
-        set_region(0xC0000 + i * 0x8000, space[pam + 1 + i] & 3);
-        set_region(0xC0000 + i * 0x8000 + 0x4000, space[pam + 1 + i] >> 4 & 3);
-    }
-    this.cpu.wm.exports["set_pam_read_only"](lo, hi);
+    // (the core's: src/rust/cpu/pci.rs, which also runs it for the writes it handles)
+    this.cpu.wm.exports["pci_update_pam"]();
 };
 
 PCI.prototype.pci_write16_raw = function(address, written)
@@ -699,7 +680,8 @@ PCI.prototype.space8 = function(bdf)
 PCI.prototype.update_flags = function(bdf)
 {
     const device = this.devices[bdf];
-    const js_writes = !device || bdf === 0 || this.q35 || device.on_command_change || device.on_config_write;
+    // (the host bridge's PAM bytes are the core's too: pci_update_pam)
+    const js_writes = !device || this.q35 || device.on_command_change || device.on_config_write;
     this.cpu.pci_set_flags(bdf, device ? 1 | (js_writes ? 2 : 0) : 0);
 };
 
@@ -743,14 +725,8 @@ PCI.prototype.raise_irq = function(pci_id)
         return;
     }
 
-    var pin = (space[0x3C >>> 2] >> 8 & 0xFF) - 1;
-    var device = (pci_id >> 3) - 1 & 0xFF;
-    var parent_pin = pin + device & 3;
-    var irq = this.isa_bridge_space8[0x60 + parent_pin];
-
-    //dbg_log("PCI raise irq " + h(irq) + " dev=" + h(device, 2) +
-    //        " (" + this.devices[pci_id].name + ")", LOG_PCI);
-    this.cpu.device_raise_irq(irq);
+    // (the PIIX3's routing through the ISA bridge's PIRQ registers: src/rust/cpu/pci.rs)
+    this.cpu.wm.exports["pci_set_irq"](pci_id, true);
 };
 
 PCI.prototype.lower_irq = function(pci_id)
@@ -764,12 +740,5 @@ PCI.prototype.lower_irq = function(pci_id)
         return;
     }
 
-    var pin = space[0x3C >>> 2] >> 8 & 0xFF;
-    var device = pci_id >> 3 & 0xFF;
-    var parent_pin = pin + device - 2 & 3;
-    var irq = this.isa_bridge_space8[0x60 + parent_pin];
-
-    //dbg_log("PCI lower irq " + h(irq) + " dev=" + h(device, 2) +
-    //        " (" + this.devices[pci_id].name + ")", LOG_PCI);
-    this.cpu.device_lower_irq(irq);
+    this.cpu.wm.exports["pci_set_irq"](pci_id, false);
 };

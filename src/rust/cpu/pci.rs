@@ -150,6 +150,42 @@ pub unsafe fn pci_port_write(port: i32, size: i32, value: i32) {
         let dword = &mut space[at >> 2];
         *dword = *dword & !(0xFF << shift) | ((value >> (8 * i)) & 0xFF) << shift;
     }
+    // the host bridge's programmable attribute map
+    let pam = if Q35 { 0x90 } else { 0x59 };
+    if bdf == 0 && offset + bytes > pam - 1 && offset < pam + 7 {
+        pci_update_pam();
+    }
+}
+
+/// The host bridge's programmable attribute map (the i440FX's PAM0-PAM6 at config 0x59-0x5F, the Q35 MCH's at
+/// 0x90-0x96): a region set to read-only (01) reads RAM and drops writes. PAM0 bits 5:4 are F0000-FFFFF, then two
+/// regions per byte (bits 1:0 and 5:4) from C0000 in steps of 16 KB up to EFFFF.
+#[no_mangle]
+pub unsafe fn pci_update_pam() {
+    let space = &pci().spaces[0];
+    let byte = |at: usize| (space[at >> 2] >> (8 * (at & 3))) as u8;
+    let pam = if Q35 { 0x90 } else { 0x59 };
+    let (mut lo, mut hi) = (0u32, 0u32);
+    let mut set_region = |address: u32, attr: u8| {
+        if attr == 1 {
+            let pages = if address == 0xF0000 { 16 } else { 4 };
+            for page in address >> 12..(address >> 12) + pages {
+                let bit = page - 0xC0;
+                if bit < 32 {
+                    lo |= 1 << bit;
+                }
+                else {
+                    hi |= 1 << (bit - 32);
+                }
+            }
+        }
+    };
+    set_region(0xF0000, byte(pam) >> 4 & 3);
+    for i in 0..6 {
+        set_region(0xC0000 + i * 0x8000, byte(pam + 1 + i as usize) & 3);
+        set_region(0xC0000 + i * 0x8000 + 0x4000, byte(pam + 1 + i as usize) >> 4 & 3);
+    }
+    super::memory::set_pam_read_only(lo, hi);
 }
 
 /// The Q35 chipset routes PCI interrupts in JavaScript (src/q35.js): devices in the core leave theirs to it
@@ -177,6 +213,10 @@ pub unsafe fn set_irq(bdf: usize, level: bool) {
         super::cpu::device_lower_irq(irq);
     }
 }
+
+/// A PCI function's interrupt line (src/pci.js's raise_irq/lower_irq on the i440FX)
+#[no_mangle]
+pub unsafe fn pci_set_irq(bdf: i32, level: bool) { set_irq(bdf as usize & 0xFF, level) }
 
 /// a function's command register (bit 2: bus master)
 pub unsafe fn command(bdf: usize) -> i32 { pci().spaces[bdf][1] & 0xFFFF }
