@@ -13,6 +13,7 @@ use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
+mod floppy;
 mod screen;
 
 /// src/const.js WASM_TABLE_SIZE and WASM_TABLE_OFFSET: the JIT's modules go into the table from the offset
@@ -38,6 +39,8 @@ struct Core {
     /// the BIOS and VGA BIOS, loaded again at a reset
     bios: Vec<u8>,
     vga_bios: Vec<u8>,
+    /// the floppy disks' images (src/frontend/src/floppy.rs)
+    floppies: RefCell<[Vec<u8>; 2]>,
 }
 
 impl Core {
@@ -83,7 +86,7 @@ fn call(exports: &Object, name: &str, args: &[JsValue]) -> JsValue {
 fn num(v: f64) -> JsValue { JsValue::from_f64(v) }
 
 /// performance.now(), or Date.now() where there is no performance
-fn microtick() -> f64 {
+pub(crate) fn microtick() -> f64 {
     let performance = get(&js_sys::global(), "performance");
     match get(&performance, "now").dyn_into::<Function>() {
         Ok(now) => now.call0(&performance).ok().and_then(|v| v.as_f64()).unwrap_or_else(js_sys::Date::now),
@@ -105,8 +108,7 @@ pub struct Machine {
     _imports: Vec<JsValue>,
     serial: Vec<u8>,
     /// the screen as the core's VGA last reported it: graphical, and columns and rows (text) or width and height
-    graphical: bool,
-    size: (u32, u32),
+    display: screen::Display,
 }
 
 #[wasm_bindgen]
@@ -148,9 +150,10 @@ impl Machine {
             if v.is_undefined() || v.is_null() { Vec::new() } else { Uint8Array::new(&v).to_vec() }
         };
         *shared.borrow_mut() = Some(Core { exports: exports.clone(), memory, table, jit_imports,
-            bios: bytes("bios"), vga_bios: bytes("vga_bios") });
+            bios: bytes("bios"), vga_bios: bytes("vga_bios"),
+            floppies: RefCell::new([Vec::new(), Vec::new()]) });
 
-        let machine = Machine { core: shared, _imports: closures, serial: Vec::new(), graphical: false, size: (80, 25) };
+        let mut machine = Machine { core: shared, _imports: closures, serial: Vec::new(), display: screen::Display::new() };
         machine.setup(&config)?;
         Ok(machine)
     }
@@ -162,31 +165,6 @@ impl Machine {
         self.drain_serial();
         self.sync_screen();
         t
-    }
-
-    /// Whether the screen is graphical (else text)
-    pub fn screen_graphical(&self) -> bool { self.graphical }
-
-    /// The screen's size: columns and rows in text mode, width and height in pixels in graphical modes
-    pub fn screen_size(&self) -> Vec<u32> { vec![self.size.0, self.size.1] }
-
-    /// The text screen's rows (code page 437 as Unicode), empty in graphical modes
-    pub fn screen_text(&self) -> Vec<String> {
-        if self.graphical {
-            return Vec::new();
-        }
-        let (cols, rows) = (self.size.0 as usize, self.size.1 as usize);
-        let mut grid = vec![vec![' '; cols]; rows];
-        let count = self.call("vga_text_cells", &[num(1.0), num(0.0)]).as_f64().unwrap_or(0.0) as u32;
-        let at = self.call("vga_text_cells_addr", &[]).as_f64().unwrap() as u32;
-        let cells = js_sys::Int32Array::new_with_byte_offset_and_length(&self.memory(), at, 6 * count).to_vec();
-        for cell in cells.chunks(6) {
-            let (row, col, chr) = (cell[0] as usize, cell[1] as usize, cell[2] as u8);
-            if row < rows && col < cols {
-                grid[row][col] = if chr == 0 { ' ' } else { screen::cp437(chr) };
-            }
-        }
-        grid.into_iter().map(|row| row.into_iter().collect::<String>().trim_end().to_string()).collect()
     }
 
     /// Scan codes (set 1, as src/browser/keyboard.js sends them) to the keyboard
@@ -264,7 +242,7 @@ impl Machine {
     }
 
     /// What src/cpu.js CPU (constructor) and CPU.init do for a machine with a serial console
-    fn setup(&self, config: &JsValue) -> Result<(), JsValue> {
+    fn setup(&mut self, config: &JsValue) -> Result<(), JsValue> {
         let bytes = |name: &str| -> Option<Vec<u8>> {
             let v = get(config, name);
             if v.is_undefined() || v.is_null() { None } else { Some(Uint8Array::new(&v).to_vec()) }
@@ -318,13 +296,13 @@ impl Machine {
         self.call("ps2_init", &[JsValue::from_bool(false)]);
         self.call("uart_init", &[num(0.0)]);
         self.call("lpt_init", &[num(0.0), num(0x378 as f64), num(7.0)]);
-        // the floppy controller, no drives (CMOS 0x10)
-        self.call("fdc_init", &[]);
-        self.call("cmos_write", &[num(0x10 as f64), num(0.0)]);
+        // the floppy controller and its drives, the disks fda and fdb in them
+        let image = |name: &str| { let v = get(config, name); if v.is_undefined() || v.is_null() { None } else { Some(Uint8Array::new(&v).to_vec()) } };
+        self.core.borrow().as_ref().unwrap().floppy_setup([image("fda"), image("fdb")]);
         // the VGA (src/vga.js VGAScreen): its planar memory and register ports, the SVGA memory
         self.call("vga_legacy_init", &[]);
         self.call("vga_regs_init", &[]);
-        self.call("svga_allocate_memory", &[num(VGA_MEMORY_SIZE as f64)]);
+        self.display.svga_memory = self.call("svga_allocate_memory", &[num(VGA_MEMORY_SIZE as f64)]).as_f64().unwrap() as u32;
         // (its PCI function, whose ROM is the VGA BIOS that SeaBIOS runs)
         self.call("pci_add_vga_function", &[num(VGA_MEMORY_SIZE as f64)]);
 
@@ -346,47 +324,6 @@ impl Machine {
     }
 
     /// COM1's output since the last slice (src/uart.js drain)
-    /// What the VGA's register writes changed for the display (src/vga.js sync_from_core): the mode and the size
-    fn sync_screen(&mut self) {
-        let buffer = self.memory();
-        let regs_at = self.call("get_vga_regs_addr", &[]).as_f64().unwrap() as u32;
-        let events_view = js_sys::Int32Array::new_with_byte_offset_and_length(&buffer, regs_at + 4 * screen::REGS_EVENTS, 1);
-        let events = events_view.get_index(0);
-        if events == 0 {
-            return;
-        }
-        events_view.set_index(0, 0);
-        let svga_at = self.call("get_svga_addr", &[]).as_f64().unwrap() as u32;
-        let svga = js_sys::Int32Array::new_with_byte_offset_and_length(&buffer, svga_at, screen::SVGA_ANSWER + 8);
-        if events & screen::EVENT_MODE != 0 {
-            let legacy_at = self.call("get_vga_legacy_addr", &[]).as_f64().unwrap() as u32;
-            let legacy = js_sys::Int32Array::new_with_byte_offset_and_length(&buffer, legacy_at, 8);
-            self.graphical = legacy.get_index(screen::LEGACY_GRAPHICAL_MODE) != 0;
-        }
-        if events & screen::EVENT_SVGA_SIZE != 0 {
-            self.graphical = true;
-            let s = svga.to_vec();
-            self.size = (s[2] as u32, s[3] as u32);
-        }
-        if events & screen::EVENT_SIZE != 0 {
-            let kind = self.call("vga_update_size", &[]).as_f64().unwrap_or(0.0) as i32;
-            let answer = svga.to_vec();
-            let a = &answer[screen::SVGA_ANSWER as usize..];
-            if kind == 1 {
-                self.graphical = false;
-                svga.set_index(screen::SVGA_MAX_COLS, a[0]);
-                svga.set_index(screen::SVGA_MAX_ROWS, a[1]);
-                self.size = (a[0] as u32, a[1] as u32);
-            }
-            else if kind == 2 {
-                self.graphical = true;
-                svga.set_index(screen::SVGA_SCREEN_WIDTH, a[0]);
-                svga.set_index(screen::SVGA_SCREEN_HEIGHT, a[1]);
-                self.size = (a[0] as u32, a[1] as u32);
-            }
-        }
-    }
-
     fn drain_serial(&mut self) {
         let at = self.call("get_uart_addr", &[num(0.0)]).as_f64().unwrap() as u32;
         let buffer = self.memory();
@@ -532,7 +469,14 @@ fn imports(shared: &Shared) -> (Object, Vec<JsValue>) {
     add("ide_read", Closure::<dyn Fn(i32, i32, i32, f64, i32)>::new(|_, _, _, _, _| {}).into_js_value());
     add("ide_write", Closure::<dyn Fn(i32, i32, i32, f64, u32, i32, i32)>::new(|_, _, _, _, _, _, _| {}).into_js_value());
     add("ide_event", Closure::<dyn Fn(i32, i32, i32)>::new(|_, _, _| {}).into_js_value());
-    add("floppy_io", Closure::<dyn Fn(i32, i32, f64, u32, i32)>::new(|_, _, _, _, _| {}).into_js_value());
+    {
+        let shared = shared.clone();
+        add("floppy_io", Closure::<dyn Fn(i32, i32, f64, u32, i32)>::new(move |kind, drive, offset, data, length| {
+            if let Some(core) = shared.borrow().as_ref() {
+                core.floppy_io(kind, drive, offset, data, length);
+            }
+        }).into_js_value());
+    }
     add("virtio_blk_io", Closure::<dyn Fn(i32, i32, i32, f64, i32)>::new(|_, _, _, _, _| {}).into_js_value());
     add("virtio_model_event", Closure::<dyn Fn(i32, i32, u32, i32)>::new(|_, _, _, _| {}).into_js_value());
     add("virtio_config", Closure::<dyn Fn(i32, i32, i32, i32, i32) -> i32>::new(|_, _, _, _, _| 0).into_js_value());

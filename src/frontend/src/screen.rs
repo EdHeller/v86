@@ -3,20 +3,349 @@
 // back for the page; keys as PS/2 scan codes (set 1, as src/browser/keyboard.js sends them) into the core's
 // keyboard controller (src/rust/cpu/ps2.rs).
 
-/// struct Svga (src/rust/cpu/vga_legacy.rs): the fields as 32-bit numbers, see VGA_SVGA_FIELDS in src/vga.js
-pub const SVGA_MAX_COLS: u32 = 14;
-pub const SVGA_MAX_ROWS: u32 = 15;
-pub const SVGA_SCREEN_WIDTH: u32 = 9;
-pub const SVGA_SCREEN_HEIGHT: u32 = 10;
+use super::{num, Machine, VGA_MEMORY_SIZE};
+use js_sys::Int32Array;
+use wasm_bindgen::prelude::*;
+
+/// struct VgaLegacy (VGA_CORE_FIELDS in src/vga.js), as 32-bit numbers
+const LEGACY_SVGA_ENABLED: u32 = 0;
+const LEGACY_PLANAR_MODE: u32 = 2;
+const LEGACY_GRAPHICAL_MODE: u32 = 6;
+const LEGACY_DIRTY_MIN: u32 = 14;
+const LEGACY_DIRTY_MAX: u32 = 15;
+/// struct VgaRegs (VGA_REG_FIELDS in src/vga.js)
+const REG_ATTRIBUTE_MODE: u32 = 2;
+const REG_COLOR_PLANE_ENABLE: u32 = 3;
+const REG_COLOR_SELECT: u32 = 5;
+const REG_START_ADDRESS: u32 = 27;
+const REG_CRTC_MODE: u32 = 30;
+/// the events for the display
+const REGS_EVENTS: u32 = 32;
+const EVENT_REDRAW: i32 = 1;
+const EVENT_REPLOT: i32 = 2;
+const EVENT_SIZE: i32 = 16;
+const EVENT_LAYERS: i32 = 32;
+const EVENT_MODE: i32 = 64;
+const EVENT_SVGA_SIZE: i32 = 2048;
+/// struct Svga (VGA_SVGA_FIELDS in src/vga.js)
+const SVGA_WIDTH: u32 = 2;
+const SVGA_HEIGHT: u32 = 3;
+const SVGA_BPP: u32 = 4;
+const SVGA_OFFSET: u32 = 6;
+const SVGA_SCREEN_WIDTH: u32 = 9;
+const SVGA_SCREEN_HEIGHT: u32 = 10;
+const SVGA_VIRTUAL_WIDTH: u32 = 11;
+const SVGA_VIRTUAL_HEIGHT: u32 = 12;
+const SVGA_MAX_COLS: u32 = 14;
+const SVGA_MAX_ROWS: u32 = 15;
 /// then the answers of vga_update_size and the others
-pub const SVGA_ANSWER: u32 = 17;
-/// struct VgaRegs: the events for the display
-pub const REGS_EVENTS: u32 = 32;
-pub const EVENT_SIZE: i32 = 16;
-pub const EVENT_SVGA_SIZE: i32 = 2048;
-pub const EVENT_MODE: i32 = 64;
-/// struct VgaLegacy: graphical_mode (VGA_CORE_FIELDS in src/vga.js)
-pub const LEGACY_GRAPHICAL_MODE: u32 = 6;
+const SVGA_ANSWER: u32 = 17;
+/// src/rust/cpu/vga_legacy.rs: the palette indices of the planar modes
+const PIXEL_BUFFER_SIZE: i32 = 8 * 64 * 1024;
+/// how often the vertical retrace comes (src/vga.js vblank_period: 60 Hz)
+const VBLANK_MS: f64 = 1000.0 / 60.0;
+
+/// What the display shows, as src/vga.js follows it
+pub struct Display {
+    graphical: bool,
+    /// columns and rows (text), width and height (graphical)
+    size: (u32, u32),
+    virtual_size: (u32, u32),
+    /// the RGBA buffer the core draws into (svga_allocate_dest_buffer), virtual_size large
+    dest: u32,
+    /// the SVGA memory (svga_allocate_memory)
+    pub svga_memory: u32,
+    /// screen x, screen y, buffer y, buffer width, buffer height (vga_update_layers)
+    layers: Vec<[i32; 5]>,
+    /// palette source off or the screen disabled: nothing shows
+    blank: bool,
+    plot: (i32, i32),
+    redraw: (i32, i32),
+    next_vblank: f64,
+}
+
+impl Display {
+    pub fn new() -> Display {
+        Display {
+            graphical: false, size: (80, 25), virtual_size: (0, 0), dest: 0, svga_memory: 0, layers: Vec::new(),
+            blank: false, plot: (i32::MAX, 0), redraw: (i32::MAX, 0), next_vblank: 0.0,
+        }
+    }
+}
+
+#[wasm_bindgen]
+impl Machine {
+    /// Whether the screen is graphical (else text)
+    pub fn screen_graphical(&self) -> bool { self.display.graphical }
+
+    /// The screen's size: columns and rows in text mode, width and height in pixels in graphical modes
+    pub fn screen_size(&self) -> Vec<u32> { vec![self.display.size.0, self.display.size.1] }
+
+    /// The text screen's rows (code page 437 as Unicode), empty in graphical modes
+    pub fn screen_text(&self) -> Vec<String> {
+        if self.display.graphical {
+            return Vec::new();
+        }
+        let (cols, rows) = (self.display.size.0 as usize, self.display.size.1 as usize);
+        let mut grid = vec![vec![' '; cols]; rows];
+        let count = self.int("vga_text_cells", &[num(1.0), num(0.0)]) as u32;
+        let cells = self.view(self.int("vga_text_cells_addr", &[]) as u32, 6 * count).to_vec();
+        for cell in cells.chunks(6) {
+            let (row, col, chr) = (cell[0] as usize, cell[1] as usize, cell[2] as u8);
+            if row < rows && col < cols {
+                grid[row][col] = if chr == 0 { ' ' } else { cp437(chr) };
+            }
+        }
+        grid.into_iter().map(|row| row.into_iter().collect::<String>().trim_end().to_string()).collect()
+    }
+
+    /// The whole picture drawn again at the next render_frame (after the page lost its canvas, for example)
+    pub fn screen_refresh(&mut self) { self.complete_replot(); }
+
+    /// The buffer the core draws into, virtual width * virtual height RGBA pixels (screen_virtual_size), as the
+    /// last render_frame left it: the layers show parts of it (for tests)
+    pub fn screen_buffer(&self) -> Vec<u8> {
+        let (vw, vh) = self.display.virtual_size;
+        if self.display.dest == 0 {
+            return Vec::new();
+        }
+        js_sys::Uint8Array::new_with_byte_offset_and_length(&self.memory(), self.display.dest, 4 * vw * vh).to_vec()
+    }
+
+    /// The width and height of screen_buffer
+    pub fn screen_virtual_size(&self) -> Vec<u32> { vec![self.display.virtual_size.0, self.display.virtual_size.1] }
+
+    /// Where the SVGA memory is in the core's memory (for tests)
+    pub fn svga_memory_addr(&self) -> u32 { self.display.svga_memory }
+
+    /// The graphical screen as RGBA bytes, width * height * 4 (screen_size), drawn from the VGA's memory as
+    /// src/vga.js screen_fill_buffer does; empty in text mode
+    pub fn render_frame(&mut self) -> Vec<u8> {
+        if !self.display.graphical || self.display.dest == 0 {
+            return Vec::new();
+        }
+        let (width, height) = self.display.size;
+        let svga = self.view(self.int("get_svga_addr", &[]) as u32, SVGA_ANSWER).to_vec();
+        let legacy = self.view(self.int("get_vga_legacy_addr", &[]) as u32, 8).to_vec();
+        let regs = self.view(self.int("get_vga_regs_addr", &[]) as u32, REGS_EVENTS).to_vec();
+        let dest = self.display.dest as f64;
+        let layers = if legacy[LEGACY_SVGA_ENABLED as usize] != 0 {
+            let (bpp, offset) = (svga[SVGA_BPP as usize], svga[SVGA_OFFSET as usize]);
+            if bpp == 8 {
+                let end = (width * height).min(VGA_MEMORY_SIZE.saturating_sub(offset as u32));
+                if end > 0 {
+                    self.call("vga_svga8_fill", &[num(dest), num(self.display.svga_memory as f64), num(offset as f64), num(end as f64)]);
+                }
+            }
+            else {
+                self.call("svga_fill_pixel_buffer", &[num(bpp as f64), num(offset as f64)]);
+            }
+            vec![[0, 0, 0, width as i32, height as i32]]
+        }
+        else {
+            let d = &mut self.display;
+            let (vw, vh) = (d.virtual_size.0 as i32, d.virtual_size.1 as i32);
+            let start = d.plot.0 & !0xF;
+            let end = (d.plot.1 | 0xF).min(PIXEL_BUFFER_SIZE - 1);
+            let (rstart, rend) = (d.redraw.0, d.redraw.1.min(PIXEL_BUFFER_SIZE - 1).min(vw * vh - 1));
+            d.plot = (i32::MAX, 0);
+            d.redraw = (i32::MAX, 0);
+            let attribute_mode = regs[REG_ATTRIBUTE_MODE as usize];
+            if end >= start {
+                let shift = self.int("vga_addr_shift_count", &[]);
+                self.call("vga_replot", &[num(start as f64), num(end as f64), num(shift as f64),
+                    num((!regs[REG_CRTC_MODE as usize] & 3) as f64), num((legacy[LEGACY_PLANAR_MODE as usize] & 0x60) as f64),
+                    JsValue::from_bool(attribute_mode & 0x40 != 0), num(vw as f64), num(regs[REG_START_ADDRESS as usize] as f64)]);
+            }
+            if rend >= rstart {
+                let (mut mask, mut colorset) = (0xFF, 0);
+                let color_select = regs[REG_COLOR_SELECT as usize];
+                if attribute_mode & 0x80 != 0 {
+                    mask &= 0xCF;
+                    colorset |= color_select << 4 & 0x30;
+                }
+                let eight_bit = attribute_mode & 0x40 != 0;
+                if !eight_bit {
+                    mask &= 0x3F;
+                    colorset |= color_select << 4 & 0xC0;
+                }
+                self.call("vga_redraw", &[num(rstart as f64), num(rend as f64), num(dest), num(mask as f64), num(colorset as f64),
+                    JsValue::from_bool(eight_bit), num(regs[REG_COLOR_PLANE_ENABLE as usize] as f64)]);
+            }
+            if self.display.blank { Vec::new() } else { self.display.layers.clone() }
+        };
+
+        // the layers from the buffer onto the screen
+        let (vw, vh) = self.display.virtual_size;
+        let source = js_sys::Uint8Array::new_with_byte_offset_and_length(&self.memory(), self.display.dest, 4 * vw * vh).to_vec();
+        let mut frame = vec![0u8; (4 * width * height) as usize];
+        // (as the page's putImageData(image, screen_x, screen_y - buffer_y, 0, buffer_y, buffer_width, buffer_height):
+        // the parts off the screen are clipped, a layer can start left of it when the picture is panned)
+        for [screen_x, screen_y, buffer_y, buffer_width, buffer_height] in layers {
+            let first = 0.max(-screen_x);
+            let last = buffer_width.min(vw as i32).min(width as i32 - screen_x);
+            if last <= first {
+                continue;
+            }
+            let columns = (last - first) as usize;
+            for row in 0..buffer_height {
+                let (to_y, from_y) = (screen_y + row, buffer_y + row);
+                if to_y < 0 || from_y < 0 || to_y >= height as i32 || from_y >= vh as i32 {
+                    continue;
+                }
+                let from = 4 * (from_y as usize * vw as usize + first as usize);
+                let to = 4 * (to_y as usize * width as usize + (screen_x + first) as usize);
+                frame[to..to + 4 * columns].copy_from_slice(&source[from..from + 4 * columns]);
+            }
+        }
+        for alpha in frame.iter_mut().skip(3).step_by(4) {
+            *alpha = 0xFF;
+        }
+        frame
+    }
+}
+
+impl Machine {
+    fn int(&self, name: &str, args: &[JsValue]) -> i32 { self.call(name, args).as_f64().unwrap_or(0.0) as i32 }
+
+    fn view(&self, at: u32, length: u32) -> Int32Array { Int32Array::new_with_byte_offset_and_length(&self.memory(), at, length) }
+
+    /// What the VGA's register writes changed for the display (src/vga.js sync_from_core), and its vertical
+    /// retrace (src/vga.js on_vblank)
+    pub(crate) fn sync_screen(&mut self) {
+        let now = super::microtick();
+        if now >= self.display.next_vblank {
+            self.display.next_vblank = now + VBLANK_MS;
+            if self.call("vga_vertical_retrace", &[]).as_bool() == Some(true) {
+                self.update_layers();
+            }
+        }
+
+        let regs_at = self.int("get_vga_regs_addr", &[]) as u32;
+        let events_view = self.view(regs_at + 4 * REGS_EVENTS, 1);
+        let events = events_view.get_index(0);
+        if events != 0 {
+            events_view.set_index(0, 0);
+            let svga_at = self.int("get_svga_addr", &[]) as u32;
+            if events & EVENT_MODE != 0 {
+                let legacy = self.view(self.int("get_vga_legacy_addr", &[]) as u32, 8);
+                self.display.graphical = legacy.get_index(LEGACY_GRAPHICAL_MODE) != 0;
+            }
+            if events & EVENT_SVGA_SIZE != 0 {
+                let s = self.view(svga_at, SVGA_ANSWER).to_vec();
+                let (w, h) = (s[SVGA_WIDTH as usize], s[SVGA_HEIGHT as usize]);
+                self.display.graphical = true;
+                self.set_size_graphical(w, h, w, h);
+            }
+            if events & EVENT_SIZE != 0 {
+                let kind = self.int("vga_update_size", &[]);
+                let svga = self.view(svga_at, SVGA_ANSWER + 8);
+                let a = svga.to_vec()[SVGA_ANSWER as usize..].to_vec();
+                if kind == 1 {
+                    self.display.graphical = false;
+                    svga.set_index(SVGA_MAX_COLS, a[0]);
+                    svga.set_index(SVGA_MAX_ROWS, a[1]);
+                    self.display.size = (a[0] as u32, a[1] as u32);
+                }
+                else if kind == 2 {
+                    self.display.graphical = true;
+                    self.set_size_graphical(a[0], a[1], a[2], a[3]);
+                    if self.call("vga_vertical_retrace", &[]).as_bool() == Some(true) {
+                        self.update_layers();
+                    }
+                    self.update_layers();
+                }
+            }
+            if events & EVENT_LAYERS != 0 {
+                self.update_layers();
+            }
+            if events & EVENT_REPLOT != 0 {
+                self.complete_replot();
+            }
+            else if events & EVENT_REDRAW != 0 {
+                self.complete_redraw();
+            }
+        }
+
+        // the planes' bytes written since
+        let legacy = self.view(self.int("get_vga_legacy_addr", &[]) as u32, 16);
+        let (min, max) = (legacy.get_index(LEGACY_DIRTY_MIN), legacy.get_index(LEGACY_DIRTY_MAX));
+        if max >= min {
+            legacy.set_index(LEGACY_DIRTY_MIN, i32::MAX);
+            legacy.set_index(LEGACY_DIRTY_MAX, -1);
+            let crtc_mode = self.view(regs_at, REGS_EVENTS).get_index(REG_CRTC_MODE);
+            if crtc_mode & 3 == 3 {
+                let from = self.int("vga_addr_to_pixel", &[num(min as f64)]);
+                let to = self.int("vga_addr_to_pixel", &[num(max as f64)]) + 7;
+                self.partial_replot(from, to);
+            }
+            else {
+                self.partial_replot(0, PIXEL_BUFFER_SIZE);
+            }
+        }
+    }
+
+    fn set_size_graphical(&mut self, width: i32, height: i32, virtual_width: i32, virtual_height: i32) {
+        let (vw, vh) = (virtual_width.max(1) as u32, virtual_height.max(1) as u32);
+        let d = &self.display;
+        if d.size == (width as u32, height as u32) && d.virtual_size == (vw, vh) && d.dest != 0 {
+            return;
+        }
+        self.display.size = (width as u32, height as u32);
+        self.display.virtual_size = (vw, vh);
+        let svga = self.view(self.int("get_svga_addr", &[]) as u32, SVGA_ANSWER);
+        svga.set_index(SVGA_SCREEN_WIDTH, width);
+        svga.set_index(SVGA_SCREEN_HEIGHT, height);
+        svga.set_index(SVGA_VIRTUAL_WIDTH, vw as i32);
+        svga.set_index(SVGA_VIRTUAL_HEIGHT, vh as i32);
+        self.display.dest = self.int("svga_allocate_dest_buffer", &[num((vw * vh) as f64)]) as u32;
+        self.call("svga_mark_dirty", &[]);
+    }
+
+    fn update_layers(&mut self) {
+        let count = self.int("vga_update_layers", &[]);
+        if count == -2 {
+            return;
+        }
+        self.display.layers.clear();
+        self.display.blank = count == -3;
+        if count < 0 {
+            return;
+        }
+        let numbers = self.view(self.int("vga_layers_addr", &[]) as u32, 5 * count as u32).to_vec();
+        for l in numbers.chunks(5) {
+            self.display.layers.push([l[0], l[1], l[2], l[3], l[4]]);
+        }
+    }
+
+    fn complete_redraw(&mut self) {
+        if !self.display.graphical {
+            return;
+        }
+        let legacy = self.view(self.int("get_vga_legacy_addr", &[]) as u32, 8);
+        if legacy.get_index(LEGACY_SVGA_ENABLED) != 0 {
+            self.call("svga_mark_dirty", &[]);
+        }
+        else {
+            self.display.redraw = (0, PIXEL_BUFFER_SIZE);
+        }
+    }
+
+    fn complete_replot(&mut self) {
+        let legacy = self.view(self.int("get_vga_legacy_addr", &[]) as u32, 8);
+        if !self.display.graphical || legacy.get_index(LEGACY_SVGA_ENABLED) != 0 {
+            return;
+        }
+        self.display.plot = (0, PIXEL_BUFFER_SIZE);
+        self.complete_redraw();
+    }
+
+    fn partial_replot(&mut self, min: i32, max: i32) {
+        let d = &mut self.display;
+        d.plot = (d.plot.0.min(min), d.plot.1.max(max));
+        d.redraw = (d.redraw.0.min(min), d.redraw.1.max(max));
+    }
+}
 
 /// Code page 437's upper half (and the glyphs of the control characters) as Unicode, for the text screen
 const CP437_HIGH: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";

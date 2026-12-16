@@ -991,3 +991,12 @@ Progress (branch `Vibe-Claude-rust-only`):
   back from the screen. The JS path is unchanged (it keeps registering src/vga.js's function). Checked: all wasm
   builds, buildroot to the shell (2.2 s), suites passed (107 ok/1 known, 15659/15659, api, devices, VGA modes),
   serial_boot.mjs. Next: graphical modes into pixels (vga_replot / vga_redraw / vga_svga8_fill), then a page.
+- 2026-12-16 The Rust front end draws the graphical modes and boots floppies. src/frontend/src/screen.rs follows the
+  core's VGA as src/vga.js does (mode, size, layers, dirty ranges, the vertical retrace at 60 Hz) and
+  Machine.render_frame draws the screen as RGBA with the core's vga_replot / vga_redraw / vga_svga8_fill /
+  svga_fill_pixel_buffer, the layers placed as the page's putImageData does (clipped: a panned layer starts left of
+  the screen). src/frontend/src/floppy.rs: the drives as src/floppy.js sets them up (two 1.44 MB drive types in
+  CMOS), disks fda/fdb kept in the front end, the core's floppy_io answered at once. tests/frontend/vga_modes.mjs:
+  the vga_modes.asm floppy (13h, 04h, 12h, 0Dh, 06h, VBE 0x101, 12h panned with a split screen) drawn and laid out
+  as tools/profile/vga_reference.mjs and putImageData would: 0 pixels differ in all seven, with and without the
+  JIT. Only the front end changed (the core as in the last tested commit); serial_boot and vga_boot pass.
