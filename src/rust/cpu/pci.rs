@@ -45,6 +45,36 @@ pub unsafe fn pci_init() {
 #[no_mangle]
 pub unsafe fn pci_set_flags(bdf: i32, flags: i32) { pci().flags[bdf as usize & 0xFF] = flags as u8; }
 
+/// A function with no BARs, no ROM and its configuration writes the core's, from the first 64 bytes of its space
+unsafe fn add_plain_function(bdf: usize, header: &[u8; 64]) {
+    let space = &mut pci().spaces[bdf];
+    *space = [0; 64];
+    for (i, word) in header.chunks(4).enumerate() {
+        space[i] = i32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+    }
+    pci().flags[bdf] = 1;
+    for nr in 0..6 {
+        pci_set_bar(bdf as i32, nr, 0, false);
+    }
+    pci_set_rom(bdf as i32, 0, 0);
+}
+
+/// The i440FX's own functions (src/pci.js registers them as its devices 0 and 8): 00:00.0 the 82441FX PMC host
+/// bridge, with PAM0 0x10 (the BIOS at 0xF0000 readable from RAM: SeaBIOS's make_bios_writable_intel), and 00:01.0 the
+/// 82371SB PIIX3 ISA bridge
+#[no_mangle]
+pub unsafe fn pci_add_i440fx_functions() {
+    const PAM0: u8 = 0x10;
+    let mut host = [0u8; 64];
+    host[..12].copy_from_slice(&[0x86, 0x80, 0x37, 0x12, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x06]);
+    add_plain_function(0, &host);
+    // PAM0, byte 0x59
+    pci().spaces[0][0x58 >> 2] = (PAM0 as i32) << 8;
+    let mut isa = [0u8; 64];
+    isa[..16].copy_from_slice(&[0x86, 0x80, 0x00, 0x70, 0x07, 0x00, 0x00, 0x02, 0x00, 0x00, 0x01, 0x06, 0x00, 0x00, 0x80, 0x00]);
+    add_plain_function(1 << 3, &isa);
+}
+
 impl Pci {
     fn query(&mut self) {
         // Bit | .31                     .0

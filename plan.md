@@ -966,3 +966,11 @@ Progress (branch `Vibe-Claude-rust-only`):
   1024x768), a snapshot round trip (the same text screen, or the same picture with the machine stopped), the shell
   after it; Q35 + OVMF with vmware_svga (vmwgfx binds); Closure 0 errors for libv86 and the three bundles; suites
   passed.
+- 2026-12-16 The i440FX's own PCI functions (00:00.0 host bridge with PAM0, 00:01.0 PIIX3 ISA bridge) are the core's:
+  pci_add_i440fx_functions (src/rust/cpu/pci.rs); src/pci.js adopts them (adopt_core_function). Checked: q35.mjs,
+  usb.mjs on i440FX, Closure 0 errors, suites passed.
+- 2026-12-16 Task #3 started: the front-end crate src/frontend (wasm-bindgen 0.2.130; `make build/frontend/v86_front.js`):
+  instantiates the core from Rust, its imports (clock, randomness, logs, the JIT's module hand-off; the calls into
+  JavaScript devices answer as nothing), the setup of a serial-console machine, main_loop slices, COM1 output.
+  WORK IN PROGRESS, not used by any page: tests/frontend/serial_boot.mjs does not pass yet (SeaBIOS stops early at
+  an INT3 with no IDT: some setup the JavaScript devices do is still missing on this path).

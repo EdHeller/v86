@@ -1,0 +1,23 @@
+[package]
+name = "v86-front"
+version = "0.1.0"
+publish = false
+edition = "2021"
+
+# The page's side of v86 in Rust (wasm-bindgen): loads and instantiates the core (build/v86.wasm, src/rust), gives it
+# its imports (the clock, randomness, logging, the JIT's module hand-off), sets the machine up and runs it, and
+# exports the page API. Built with `make build/frontend/v86_front.js` (cargo, then wasm-bindgen --target web).
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"

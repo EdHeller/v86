@@ -175,41 +175,13 @@ export function PCI(cpu, machine_type)
         return;
     }
 
-    // This needs to be set in order for seabios to not execute code outside of
-    // mapped memory. While we map the BIOS into high memory, we don't allow
-    // executing code there, which enables optimisations in read_imm8.
-    // See [make_bios_writable_intel] in src/fw/shadow.c in seabios for details
-    const PAM0 = 0x10;
-
-    var host_bridge = {
-        pci_id: 0,
-        pci_space: [
-            // 00:00.0 Host bridge: Intel Corporation 440FX - 82441FX PMC [Natoma] (rev 02)
-            0x86, 0x80, 0x37, 0x12, 0x00, 0x00, 0x00, 0x00,  0x02, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,  0x00, PAM0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        ],
-        pci_bars: [],
-        name: "82441FX PMC",
-    };
-    this.register_device(host_bridge);
-
-    this.isa_bridge = {
-        pci_id: 1 << 3,
-        pci_space: [
-            // 00:01.0 ISA bridge: Intel Corporation 82371SB PIIX3 ISA [Natoma/Triton II]
-            0x86, 0x80, 0x00, 0x70, 0x07, 0x00, 0x00, 0x02, 0x00, 0x00, 0x01, 0x06, 0x00, 0x00, 0x80, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        ],
-        pci_bars: [],
-        name: "82371SB PIIX3 ISA",
-    };
-    this.isa_bridge_space = this.register_device(this.isa_bridge);
+    // 00:00.0 the 82441FX PMC host bridge and 00:01.0 the 82371SB PIIX3 ISA bridge: their configuration spaces are
+    // the core's (src/rust/cpu/pci.rs pci_add_i440fx_functions); the host bridge's PAM0 lets SeaBIOS run from the
+    // shadowed BIOS (src/fw/shadow.c make_bios_writable_intel)
+    cpu.wm.exports["pci_add_i440fx_functions"]();
+    this.adopt_core_function({ pci_id: 0, pci_bars: [], name: "82441FX PMC" });
+    this.isa_bridge = { pci_id: 1 << 3, pci_bars: [], name: "82371SB PIIX3 ISA" };
+    this.isa_bridge_space = this.adopt_core_function(this.isa_bridge);
     this.isa_bridge_space8 = this.space8(this.isa_bridge.pci_id);
 
     // 00:1e.0 PCI bridge: Intel Corporation 82801 PCI Bridge (rev 90)
@@ -349,6 +321,19 @@ PCI.prototype.config_written = function(address, size)
     const offset = address & 0xFF;
     if(device.on_command_change && offset < 6 && offset + size > 4) device.on_command_change();
     if(device.on_config_write) device.on_config_write(offset, size);
+};
+
+/**
+ * A function the core set up itself (configuration space, BARs, flags): known here as a device
+ * @param {!Object} device { pci_id, pci_bars, name }
+ * @return {!Int32Array} its configuration space
+ */
+PCI.prototype.adopt_core_function = function(device)
+{
+    const space = view(Int32Array, this.memory, this.space_base + device.pci_id * 256, 64);
+    this.device_spaces[device.pci_id] = space;
+    this.devices[device.pci_id] = device;
+    return space;
 };
 
 PCI.prototype.register_device = function(device)

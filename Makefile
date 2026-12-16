@@ -652,3 +652,10 @@ denodoc:
 	deno doc --html --name="v86 API" --output=./docs/api ./v86.d.ts
 
 .PHONY: tests
+
+# The front end in Rust (src/frontend, wasm-bindgen): build/frontend/v86_front.js and v86_front_bg.wasm, beside
+# the core's build/v86.wasm, which it loads. Needs wasm-bindgen-cli matching the crate's wasm-bindgen (0.2.130).
+build/frontend/v86_front.js: src/frontend/Cargo.toml $(shell find src/frontend/src -name '*.rs')
+	mkdir -p build/frontend
+	cd src/frontend && CARGO_TARGET_DIR=../../build/frontend-target cargo build --target wasm32-unknown-unknown --release
+	wasm-bindgen --target web --out-dir build/frontend build/frontend-target/wasm32-unknown-unknown/release/v86_front.wasm

@@ -1,0 +1,360 @@
+//! v86's front end in Rust: the core (src/rust, build/v86.wasm) instantiated and driven from here, with the
+//! imports it needs from its host. What the page sees is `Machine` (wasm-bindgen exports it to JavaScript): create
+//! it from the core's bytes and a configuration, call `run_slice` when it asks to be run again, read the serial
+//! output, send serial input.
+//!
+//! First step of the front end (plan.md, "Plan: v86 in Rust only", step 1): a machine with a serial console (the
+//! BIOS, a kernel, an initrd, the command line). The devices still in JavaScript (src/*.js) are absent here: the
+//! core's calls into them (ports and memory it does not answer itself) read as nothing there.
+
+use js_sys::{Array, Function, Object, Reflect, Uint8Array, WebAssembly};
+use std::cell::RefCell;
+use std::rc::Rc;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
+
+/// src/const.js WASM_TABLE_SIZE and WASM_TABLE_OFFSET: the JIT's modules go into the table from the offset
+const WASM_TABLE_SIZE: u32 = 12000;
+const WASM_TABLE_OFFSET: u32 = 1024;
+/// src/uart.js: the output length and bytes in the core's UART struct
+const UART_OUTPUT_LENGTH: u32 = 48;
+const UART_OUTPUT: u32 = 52;
+/// src/const.js BOOT_ORDER_CD_FIRST
+const BOOT_ORDER_CD_FIRST: i32 = 0x123;
+const MMAP_BLOCK_SIZE: u32 = 1 << 17;
+/// src/rust/cpu/global_pointers.rs memory_size (src/cpu.js: view(Uint32Array, memory, 812, 1))
+const MEMORY_SIZE_ADDRESS: u32 = 812;
+
+/// What the imports reach once the core is instantiated
+struct Core {
+    exports: Object,
+    memory: WebAssembly::Memory,
+    table: WebAssembly::Table,
+    jit_imports: Object,
+}
+
+thread_local! { static DEBUGTEXT: RefCell<String> = RefCell::new(String::new()); }
+type Shared = Rc<RefCell<Option<Core>>>;
+
+fn get(object: &JsValue, name: &str) -> JsValue { Reflect::get(object, &JsValue::from_str(name)).unwrap_or(JsValue::UNDEFINED) }
+
+fn call(exports: &Object, name: &str, args: &[JsValue]) -> JsValue {
+    let f: Function = get(exports, name).dyn_into().unwrap_or_else(|_| panic!("the core has no export {}", name));
+    f.apply(&JsValue::NULL, &args.iter().collect::<Array>()).unwrap_or_else(|e| panic!("{}: {:?}", name, e))
+}
+
+fn num(v: f64) -> JsValue { JsValue::from_f64(v) }
+
+/// performance.now(), or Date.now() where there is no performance
+fn microtick() -> f64 {
+    let performance = get(&js_sys::global(), "performance");
+    match get(&performance, "now").dyn_into::<Function>() {
+        Ok(now) => now.call0(&performance).ok().and_then(|v| v.as_f64()).unwrap_or_else(js_sys::Date::now),
+        Err(_) => js_sys::Date::now(),
+    }
+}
+
+fn console_error(text: &str) {
+    let console = get(&js_sys::global(), "console");
+    if let Ok(f) = get(&console, "error").dyn_into::<Function>() {
+        let _ = f.call1(&console, &JsValue::from_str(text));
+    }
+}
+
+#[wasm_bindgen]
+pub struct Machine {
+    core: Shared,
+    /// the import closures: alive as long as the core may call them
+    _imports: Vec<JsValue>,
+    serial: Vec<u8>,
+}
+
+#[wasm_bindgen]
+impl Machine {
+    /// The core from its bytes (build/v86.wasm), set up from `config`: { memory_size (bytes), bios, vga_bios,
+    /// bzimage, initrd (Uint8Arrays), cmdline (string), disable_jit }
+    pub async fn create(core_bytes: Uint8Array, config: JsValue) -> Result<Machine, JsValue> {
+        let shared: Shared = Rc::new(RefCell::new(None));
+        let (env, closures) = imports(&shared);
+        let table = WebAssembly::Table::new(&{
+            let d = Object::new();
+            Reflect::set(&d, &"element".into(), &"anyfunc".into())?;
+            Reflect::set(&d, &"initial".into(), &num((WASM_TABLE_SIZE + WASM_TABLE_OFFSET) as f64))?;
+            d
+        })?;
+        Reflect::set(&env, &"__indirect_function_table".into(), &table)?;
+        let import_object = Object::new();
+        Reflect::set(&import_object, &"env".into(), &env)?;
+
+        let result = wasm_bindgen_futures::JsFuture::from(WebAssembly::instantiate_buffer(&core_bytes.to_vec(), &import_object)).await?;
+        let instance = get(&result, "instance");
+        // (a null prototype: not instanceof Object)
+        let exports: Object = get(&instance, "exports").unchecked_into();
+        let memory: WebAssembly::Memory = get(&exports, "memory").dyn_into()?;
+
+        // what the JIT's modules import (src/cpu.js create_jit_imports): the memory, the table, the core's exports
+        let jit_imports = Object::new();
+        Reflect::set(&jit_imports, &"m".into(), &memory)?;
+        Reflect::set(&jit_imports, &"t".into(), &table)?;
+        for name in Object::keys(&exports).iter() {
+            let n = name.as_string().unwrap_or_default();
+            if n.starts_with('_') || n.starts_with("zstd") || n.ends_with("_js") {
+                continue;
+            }
+            Reflect::set(&jit_imports, &name, &get(&exports, &n))?;
+        }
+        *shared.borrow_mut() = Some(Core { exports: exports.clone(), memory, table, jit_imports });
+
+        let machine = Machine { core: shared, _imports: closures, serial: Vec::new() };
+        machine.setup(&config)?;
+        Ok(machine)
+    }
+
+    /// One slice of the main loop, then the output it produced collected
+    /// @return milliseconds until the machine wants to run again
+    pub fn run_slice(&mut self) -> f64 {
+        let t = self.call("main_loop", &[]).as_f64().unwrap_or(0.0);
+        self.drain_serial();
+        t
+    }
+
+    /// The bytes the guest wrote to COM1 since the last call
+    pub fn take_serial(&mut self) -> Vec<u8> { std::mem::take(&mut self.serial) }
+
+    /// Bytes for the guest to read from COM1
+    pub fn serial_send(&self, bytes: &[u8]) {
+        for &b in bytes {
+            self.call("uart_receive", &[num(0.0), num(b as f64)]);
+        }
+    }
+
+    /// The core's export `name` (for tests and the page's controls), called with `args`
+    pub fn core_call(&self, name: &str, args: Array) -> JsValue {
+        let core = self.core.borrow();
+        let exports = &core.as_ref().unwrap().exports;
+        let f: Function = get(exports, name).dyn_into().unwrap();
+        f.apply(&JsValue::NULL, &args).unwrap_or(JsValue::UNDEFINED)
+    }
+}
+
+impl Machine {
+    fn call(&self, name: &str, args: &[JsValue]) -> JsValue {
+        let core = self.core.borrow();
+        call(&core.as_ref().unwrap().exports, name, args)
+    }
+
+    fn memory(&self) -> js_sys::ArrayBuffer {
+        self.core.borrow().as_ref().unwrap().memory.buffer().dyn_into().unwrap()
+    }
+
+    /// `bytes` copied into memory the core allocates (src/cpu.js bytes_to_core): its address
+    fn bytes_to_core(&self, bytes: &[u8]) -> f64 {
+        let at = (self.call("v86_malloc", &[num(bytes.len().max(1) as f64)]).as_f64().unwrap() as u32) as f64;
+        Uint8Array::new_with_byte_offset_and_length(&self.memory(), at as u32, bytes.len() as u32).copy_from(bytes);
+        at
+    }
+
+    fn free(&self, at: f64) { self.call("v86_free", &[num(at)]); }
+
+    fn option_rom(&self, name: &str, data: &[u8]) {
+        let name_at = self.bytes_to_core(name.as_bytes());
+        let data_at = self.bytes_to_core(data);
+        self.call("option_rom_add", &[num(name_at), num(name.len() as f64), num(data_at), num(data.len() as f64)]);
+        self.free(name_at);
+        self.free(data_at);
+    }
+
+    /// What src/cpu.js CPU (constructor) and CPU.init do for a machine with a serial console
+    fn setup(&self, config: &JsValue) -> Result<(), JsValue> {
+        let bytes = |name: &str| -> Option<Vec<u8>> {
+            let v = get(config, name);
+            if v.is_undefined() || v.is_null() { None } else { Some(Uint8Array::new(&v).to_vec()) }
+        };
+        self.call("rust_init", &[]);
+        self.call("set_tsc", &[num(0.0), num(0.0)]);
+
+        // the memory (src/cpu.js create_memory)
+        let initrd = bytes("initrd");
+        let minimum: u32 = if initrd.is_some() { 64 << 20 } else { 1 << 20 };
+        let mut size = get(config, "memory_size").as_f64().unwrap_or((64 << 20) as f64) as u32;
+        size = size.max(minimum);
+        size = ((size - 1) | (MMAP_BLOCK_SIZE - 1)) + 1;
+        // (src/cpu.js memory_size: a u32 the core keeps at MEMORY_SIZE_ADDRESS)
+        js_sys::Uint32Array::new_with_byte_offset_and_length(&self.memory(), MEMORY_SIZE_ADDRESS, 1).set_index(0, size);
+        self.call("allocate_memory", &[num(size as f64)]);
+
+        if get(config, "disable_jit").as_bool() == Some(true) {
+            self.call("set_jit_config", &[num(0.0), num(1.0)]);
+        }
+        self.call("set_long_mode_supported", &[JsValue::from_bool(false)]);
+        self.call("boot_setup", &[JsValue::from_bool(false), JsValue::from_bool(false)]);
+        self.call("smp_init", &[num(1.0)]);
+        self.call("reset_cpu", &[]);
+
+        // the BIOS and the VGA BIOS (src/cpu.js load_bios)
+        if let Some(bios) = bytes("bios") {
+            let vga = bytes("vga_bios").unwrap_or_default();
+            let bios_at = self.bytes_to_core(&bios);
+            let vga_at = self.bytes_to_core(&vga);
+            self.call("boot_load_bios", &[num(bios_at), num(bios.len() as f64), num(vga_at), num(vga.len() as f64)]);
+            self.free(bios_at);
+            self.free(vga_at);
+        }
+
+        // the kernel, its initrd and command line, and the option ROM that starts it (src/cpu.js kernel_to_core)
+        if let Some(bzimage) = bytes("bzimage") {
+            let rd = initrd.unwrap_or_default();
+            let cmdline = get(config, "cmdline").as_string().unwrap_or_default();
+            let bz_at = self.bytes_to_core(&bzimage);
+            let rd_at = self.bytes_to_core(&rd);
+            let cmd_at = self.bytes_to_core(cmdline.as_bytes());
+            self.call("boot_load_kernel", &[num(bz_at), num(bzimage.len() as f64), num(rd_at), num(rd.len() as f64),
+                num(cmd_at), num(cmdline.len() as f64)]);
+            self.free(bz_at);
+            self.free(rd_at);
+            self.free(cmd_at);
+            self.option_rom("genroms/kernel.bin", &[]);
+        }
+
+        // the devices in the core that a serial console machine needs (src/cpu.js CPU.init, in its order)
+        self.call("pci_init", &[]);
+        self.call("pci_set_q35", &[JsValue::from_bool(false)]);
+        self.call("pci_add_i440fx_functions", &[]);
+        self.call("rtc_init", &[num(js_sys::Date::now()), num(microtick())]);
+        self.call("boot_fill_cmos", &[num(BOOT_ORDER_CD_FIRST as f64), num(1.0), JsValue::from_bool(false)]);
+        self.call("dma_init", &[]);
+        self.call("ps2_init", &[JsValue::from_bool(false)]);
+        self.call("uart_init", &[num(0.0)]);
+        self.call("lpt_init", &[num(0.0), num(0x378 as f64), num(7.0)]);
+        Ok(())
+    }
+
+    /// COM1's output since the last slice (src/uart.js drain)
+    fn drain_serial(&mut self) {
+        let at = self.call("get_uart_addr", &[num(0.0)]).as_f64().unwrap() as u32;
+        let buffer = self.memory();
+        let length_view = js_sys::Uint32Array::new_with_byte_offset_and_length(&buffer, at + UART_OUTPUT_LENGTH, 1);
+        let length = length_view.get_index(0);
+        if length == 0 {
+            return;
+        }
+        let bytes = Uint8Array::new_with_byte_offset_and_length(&buffer, at + UART_OUTPUT, length).to_vec();
+        length_view.set_index(0, 0);
+        self.serial.extend_from_slice(&bytes);
+    }
+}
+
+/// The core's imports (src/browser/starter.js wasm_shared_funcs): the clock, randomness, logging and the JIT's
+/// module hand-off; the calls into JavaScript devices answer as an empty bus
+fn imports(shared: &Shared) -> (Object, Vec<JsValue>) {
+    let env = Object::new();
+    let mut keep = Vec::new();
+    let mut add = |name: &str, f: JsValue| {
+        Reflect::set(&env, &JsValue::from_str(name), &f).unwrap();
+        keep.push(f);
+    };
+
+    add("microtick", Closure::<dyn Fn() -> f64>::new(microtick).into_js_value());
+    add("get_rand_int", Closure::<dyn Fn() -> i32>::new(|| (js_sys::Math::random() * 4294967296.0) as u32 as i32).into_js_value());
+    add("stop_idling", Closure::<dyn Fn()>::new(|| {}).into_js_value());
+    add("cpu_event_halt", Closure::<dyn Fn()>::new(|| {}).into_js_value());
+    add("run_hardware_timers", Closure::<dyn Fn(i32, f64) -> f64>::new(|_acpi, _now| 100.0).into_js_value());
+
+    {
+        let shared = shared.clone();
+        add("console_log_from_wasm", Closure::<dyn Fn(u32, u32)>::new(move |offset, len| {
+            let core = shared.borrow();
+            if let Some(core) = core.as_ref() {
+                let bytes = Uint8Array::new_with_byte_offset_and_length(&core.memory.buffer(), offset, len).to_vec();
+                console_error(&String::from_utf8_lossy(&bytes));
+            }
+        }).into_js_value());
+    }
+
+    // the debug build's (build/v86-debug.wasm)
+    {
+        let shared = shared.clone();
+        add("log_from_wasm", Closure::<dyn Fn(u32, u32)>::new(move |offset, len| {
+            let core = shared.borrow();
+            if let Some(core) = core.as_ref() {
+                let bytes = Uint8Array::new_with_byte_offset_and_length(&core.memory.buffer(), offset, len).to_vec();
+                console_error(&String::from_utf8_lossy(&bytes));
+            }
+        }).into_js_value());
+    }
+    add("dbg_trace_from_wasm", Closure::<dyn Fn()>::new(|| {}).into_js_value());
+    add("cpu_exception_hook", Closure::<dyn Fn(i32) -> bool>::new(|_| false).into_js_value());
+
+    // the JIT: a generated module compiled and put into the table, then the core told (src/cpu.js codegen_finalize)
+    {
+        let shared = shared.clone();
+        add("codegen_finalize", Closure::<dyn Fn(u32, u32, u32, u32, u32)>::new(move |index, start, state_flags, ptr, len| {
+            let (code, jit_imports) = {
+                let core = shared.borrow();
+                let core = core.as_ref().unwrap();
+                (Uint8Array::new_with_byte_offset_and_length(&core.memory.buffer(), ptr, len).to_vec(), core.jit_imports.clone())
+            };
+            let imports = Object::new();
+            Reflect::set(&imports, &"e".into(), &jit_imports).unwrap();
+            let promise = WebAssembly::instantiate_buffer(&code, &imports);
+            let shared = shared.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                match wasm_bindgen_futures::JsFuture::from(promise).await {
+                    Ok(result) => {
+                        let f = get(&get(&get(&result, "instance"), "exports"), "f");
+                        let core = shared.borrow();
+                        let core = core.as_ref().unwrap();
+                        if let Ok(f) = f.dyn_into::<Function>() {
+                            let _ = core.table.set(index + WASM_TABLE_OFFSET, &f);
+                        }
+                        call(&core.exports, "codegen_finalize_finished", &[num(index as f64), num(start as f64), num(state_flags as f64)]);
+                    }
+                    Err(e) => console_error(&format!("v86: a generated module did not compile: {:?}", e)),
+                }
+            });
+        }).into_js_value());
+    }
+    {
+        let shared = shared.clone();
+        add("jit_clear_func", Closure::<dyn Fn(u32)>::new(move |index| {
+            if let Some(core) = shared.borrow().as_ref() {
+                let _ = core.table.set(index + WASM_TABLE_OFFSET, &JsValue::NULL.unchecked_into());
+            }
+        }).into_js_value());
+    }
+
+    // the ports and memory ranges of devices that are JavaScript in v86's page (src/io.js): nothing here
+    add("io_port_read8", Closure::<dyn Fn(i32) -> i32>::new(|p| if p == 0x402 { 0xE9 } else { 0xFF }).into_js_value());
+    add("io_port_read16", Closure::<dyn Fn(i32) -> i32>::new(|_| 0xFFFF).into_js_value());
+    add("io_port_read32", Closure::<dyn Fn(i32) -> i32>::new(|_| -1).into_js_value());
+    add("io_port_write8", Closure::<dyn Fn(i32, i32)>::new(|port, value| {
+        if port == 0x402 || port == 0xE9 { DEBUGTEXT.with(|t| { let mut t = t.borrow_mut(); if value == 10 { console_error(&format!("BIOS: {}", t)); t.clear(); } else { t.push(value as u8 as char); } }); }
+    }).into_js_value());
+    add("io_port_write16", Closure::<dyn Fn(i32, i32)>::new(|_, _| {}).into_js_value());
+    add("io_port_write32", Closure::<dyn Fn(i32, i32)>::new(|_, _| {}).into_js_value());
+    add("io_port_read_block", Closure::<dyn Fn(i32, u32, u32, i32) -> i32>::new(|_, _, _, _| 0).into_js_value());
+    add("io_port_write_block", Closure::<dyn Fn(i32, u32, u32, i32) -> i32>::new(|_, _, _, _| 0).into_js_value());
+    add("mmap_read8", Closure::<dyn Fn(u32) -> i32>::new(|_| 0xFF).into_js_value());
+    add("mmap_read32", Closure::<dyn Fn(u32) -> i32>::new(|_| -1).into_js_value());
+    add("mmap_write8", Closure::<dyn Fn(u32, i32)>::new(|_, _| {}).into_js_value());
+    add("mmap_write16", Closure::<dyn Fn(u32, i32)>::new(|_, _| {}).into_js_value());
+    add("mmap_write32", Closure::<dyn Fn(u32, i32)>::new(|_, _| {}).into_js_value());
+    add("mmap_write64", Closure::<dyn Fn(u32, i32, i32)>::new(|_, _, _| {}).into_js_value());
+    add("mmap_write128", Closure::<dyn Fn(u32, i32, i32, i32, i32)>::new(|_, _, _, _, _| {}).into_js_value());
+
+    // the devices still in JavaScript, absent here
+    add("hda_event", Closure::<dyn Fn(i32, i32)>::new(|_, _| {}).into_js_value());
+    add("ide_read", Closure::<dyn Fn(i32, i32, i32, f64, i32)>::new(|_, _, _, _, _| {}).into_js_value());
+    add("ide_write", Closure::<dyn Fn(i32, i32, i32, f64, u32, i32, i32)>::new(|_, _, _, _, _, _, _| {}).into_js_value());
+    add("ide_event", Closure::<dyn Fn(i32, i32, i32)>::new(|_, _, _| {}).into_js_value());
+    add("floppy_io", Closure::<dyn Fn(i32, i32, f64, u32, i32)>::new(|_, _, _, _, _| {}).into_js_value());
+    add("virtio_blk_io", Closure::<dyn Fn(i32, i32, i32, f64, i32)>::new(|_, _, _, _, _| {}).into_js_value());
+    add("virtio_model_event", Closure::<dyn Fn(i32, i32, u32, i32)>::new(|_, _, _, _| {}).into_js_value());
+    add("virtio_config", Closure::<dyn Fn(i32, i32, i32, i32, i32) -> i32>::new(|_, _, _, _, _| 0).into_js_value());
+    add("virtio_event", Closure::<dyn Fn(i32, i32, i32)>::new(|_, _, _| {}).into_js_value());
+    add("usb_transaction", Closure::<dyn Fn(i32, i32, i32, i32, u32, i32) -> i32>::new(|_, _, _, _, _, _| -1).into_js_value());
+    add("net_tcp_event", Closure::<dyn Fn(i32, i32, i32, u32, i32)>::new(|_, _, _, _, _| {}).into_js_value());
+    add("ne2k_send", Closure::<dyn Fn(u32, i32)>::new(|_, _| {}).into_js_value());
+
+    (env, keep)
+}
