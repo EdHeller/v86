@@ -50,6 +50,19 @@ try
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => /^O42K$/m.test(document.getElementById("text").textContent), null, { timeout: 30000, polling: 100 });
     console.log("ok: typed in the page, the output on its screen");
+    // the state: saved, then the screen cleared, then restored (the output back)
+    const size = await page.evaluate(async () => {
+        const state = await window.save_state();
+        window.saved = state;
+        return state.length;
+    });
+    await page.keyboard.type("clear\n");
+    await page.waitForFunction(() => !/O42K/.test(document.getElementById("text").textContent), null, { timeout: 30000, polling: 100 });
+    await page.evaluate(() => window.restore_state(window.saved));
+    await page.waitForFunction(() => /^O42K$/m.test(document.getElementById("text").textContent), null, { timeout: 30000, polling: 100 });
+    await page.keyboard.type("echo ok\n");
+    await page.waitForFunction(() => /^ok$/m.test(document.getElementById("text").textContent), null, { timeout: 30000, polling: 100 });
+    console.log(`ok: saved (${(size / 1e6).toFixed(1)} MB), cleared, restored: the output back and the shell answers`);
     if(RELAY)
     {
         await page.keyboard.type("ifconfig eth0 10.0.2.15 up; ping -c 2 10.0.2.1\n");

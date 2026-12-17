@@ -71,6 +71,49 @@ impl Display {
             blank: false, plot: (i32::MAX, 0), redraw: (i32::MAX, 0), next_vblank: 0.0,
         }
     }
+
+    /// Into a saved state (src/frontend/src/state.rs)
+    pub(crate) fn save(&self, w: &mut super::state::Writer) {
+        w.u8(self.graphical as u8);
+        for v in [self.size.0, self.size.1, self.virtual_size.0, self.virtual_size.1, self.dest, self.svga_memory] {
+            w.u32(v);
+        }
+        w.u32(self.layers.len() as u32);
+        for layer in &self.layers {
+            for &v in layer {
+                w.i32(v);
+            }
+        }
+        w.u8(self.blank as u8);
+        w.f64(self.next_vblank);
+    }
+
+    /// From a saved state (the ranges to draw: none; the restore draws everything)
+    pub(crate) fn load(r: &mut super::state::Reader) -> Result<Display, String> {
+        let graphical = r.u8()? != 0;
+        let mut v = [0u32; 6];
+        for x in v.iter_mut() {
+            *x = r.u32()?;
+        }
+        let count = r.u32()? as usize;
+        if count > 1 << 16 {
+            return Err("the state's screen has too many layers".into());
+        }
+        let mut layers = Vec::with_capacity(count);
+        for _ in 0..count {
+            let mut layer = [0i32; 5];
+            for x in layer.iter_mut() {
+                *x = r.i32()?;
+            }
+            layers.push(layer);
+        }
+        let blank = r.u8()? != 0;
+        let next_vblank = r.f64()?;
+        Ok(Display {
+            graphical, size: (v[0], v[1]), virtual_size: (v[2], v[3]), dest: v[4], svga_memory: v[5], layers, blank,
+            plot: (i32::MAX, 0), redraw: (i32::MAX, 0), next_vblank,
+        })
+    }
 }
 
 #[wasm_bindgen]
@@ -318,7 +361,7 @@ impl Machine {
         }
     }
 
-    fn complete_redraw(&mut self) {
+    pub(crate) fn complete_redraw(&mut self) {
         if !self.display.graphical {
             return;
         }
@@ -331,7 +374,7 @@ impl Machine {
         }
     }
 
-    fn complete_replot(&mut self) {
+    pub(crate) fn complete_replot(&mut self) {
         let legacy = self.view(self.int("get_vga_legacy_addr", &[]) as u32, 8);
         if !self.display.graphical || legacy.get_index(LEGACY_SVGA_ENABLED) != 0 {
             return;

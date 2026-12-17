@@ -18,6 +18,7 @@ mod ide;
 mod input;
 mod net;
 mod screen;
+mod state;
 
 /// src/const.js WASM_TABLE_SIZE and WASM_TABLE_OFFSET: the JIT's modules go into the table from the offset
 const WASM_TABLE_SIZE: u32 = 12000;
@@ -48,6 +49,10 @@ struct Core {
     ide_drives: RefCell<[[ide::Drive; 2]; 2]>,
     /// the network card's frames (src/frontend/src/net.rs)
     network: RefCell<net::Network>,
+    /// the JIT's modules compiling now (a state is saved and restored without any: src/frontend/src/state.rs)
+    jit_in_flight: std::cell::Cell<u32>,
+    /// build/v86.wasm's hash (a state is for the core it was saved from)
+    core_hash: u64,
 }
 
 impl Core {
@@ -95,13 +100,26 @@ fn num(v: f64) -> JsValue { JsValue::from_f64(v) }
 /// A core export's bool (wasm returns it as the number 0 or 1)
 pub(crate) fn truthy(v: &JsValue) -> bool { v.as_f64().map_or(v.as_bool() == Some(true), |n| n != 0.0) }
 
-/// performance.now(), or Date.now() where there is no performance
+thread_local! {
+    /// What the machine's clock is ahead of the host's (a restored state's clock continues from its saved time)
+    static CLOCK_OFFSET: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+/// The machine's clock in milliseconds: performance.now(), or Date.now() where there is no performance (and the
+/// offset of a restore)
 pub(crate) fn microtick() -> f64 {
     let performance = get(&js_sys::global(), "performance");
-    match get(&performance, "now").dyn_into::<Function>() {
+    let host = match get(&performance, "now").dyn_into::<Function>() {
         Ok(now) => now.call0(&performance).ok().and_then(|v| v.as_f64()).unwrap_or_else(js_sys::Date::now),
         Err(_) => js_sys::Date::now(),
-    }
+    };
+    host + CLOCK_OFFSET.with(|o| o.get())
+}
+
+/// The clock at `now` from here on
+pub(crate) fn set_clock(now: f64) {
+    let offset = now - microtick();
+    CLOCK_OFFSET.with(|o| o.set(o.get() + offset));
 }
 
 fn console_error(text: &str) {
@@ -169,7 +187,8 @@ impl Machine {
             bios: bytes("bios"), vga_bios: bytes("vga_bios"),
             floppies: RefCell::new([Vec::new(), Vec::new()]),
             ide_drives: RefCell::new(Default::default()),
-            network: RefCell::new(Default::default()) });
+            network: RefCell::new(Default::default()),
+            jit_in_flight: Default::default(), core_hash: state::hash(&core_bytes.to_vec()) });
 
         let mut machine = Machine { core: shared, _imports: closures, serial: Vec::new(), display: screen::Display::new(), keys_down: Vec::new(), mouse_pending: false,
             typing: Default::default(), next_key: 0.0 };
@@ -444,6 +463,7 @@ fn imports(shared: &Shared) -> (Object, Vec<JsValue>) {
             let (code, jit_imports) = {
                 let core = shared.borrow();
                 let core = core.as_ref().unwrap();
+                core.jit_in_flight.set(core.jit_in_flight.get() + 1);
                 (Uint8Array::new_with_byte_offset_and_length(&core.memory.buffer(), ptr, len).to_vec(), core.jit_imports.clone())
             };
             let imports = Object::new();
@@ -451,7 +471,11 @@ fn imports(shared: &Shared) -> (Object, Vec<JsValue>) {
             let promise = WebAssembly::instantiate_buffer(&code, &imports);
             let shared = shared.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                match wasm_bindgen_futures::JsFuture::from(promise).await {
+                let result = wasm_bindgen_futures::JsFuture::from(promise).await;
+                if let Some(core) = shared.borrow().as_ref() {
+                    core.jit_in_flight.set(core.jit_in_flight.get() - 1);
+                }
+                match result {
                     Ok(result) => {
                         let f = get(&get(&get(&result, "instance"), "exports"), "f");
                         let core = shared.borrow();

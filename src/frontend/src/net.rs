@@ -96,6 +96,15 @@ fn page_is_https() -> bool {
     !location.is_undefined() && get(&location, "protocol").as_string().as_deref() == Some("https:")
 }
 
+impl Network {
+    /// After a restore: the connections and frames of before are gone
+    pub(crate) fn reset(&mut self) {
+        self.to_guest.clear();
+        self.to_page.clear();
+        self.http.clear();
+    }
+}
+
 impl Http {
     /// More of the request; Err: the request is not valid (the 400 reply's text)
     fn take(&mut self, data: &[u8]) -> Result<Option<Request>, String> {

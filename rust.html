@@ -31,6 +31,9 @@
     <button id="pause" disabled>Pause</button>
     <button id="reset" disabled>Reset</button>
     <button id="ctrl_alt_del" disabled>Ctrl+Alt+Del</button>
+    <button id="save" disabled>Save state</button>
+    <button id="restore" disabled>Restore state</button>
+    <input id="restore_file" type="file" hidden>
     <span id="status">Not started</span>
 </div>
 <div id="screen" tabindex="0"><pre id="text"></pre><canvas id="canvas"></canvas></div>
@@ -64,7 +67,7 @@ async function start()
     });
     if(query.get("relay")) connect_relay(query.get("relay"));
     window.machine = machine;
-    for(const id of ["pause", "reset", "ctrl_alt_del"]) $(id).disabled = false;
+    for(const id of ["pause", "reset", "ctrl_alt_del", "save", "restore"]) $(id).disabled = false;
     $("screen").focus();
     resume();
     requestAnimationFrame(draw);
@@ -128,7 +131,44 @@ function draw()
     }
 }
 
+// the machine's state (src/frontend/src/state.rs): taken and put back while no slice runs and the JIT has no module
+// compiling, which the event loop finishes
+const idle = () => new Promise(r => setTimeout(r, 0));
+async function save_state()
+{
+    const was_running = running;
+    pause();
+    let state;
+    while(!(state = machine.save_state())) await idle();
+    if(was_running) resume();
+    return state;
+}
+async function restore_state(state)
+{
+    const was_running = running;
+    pause();
+    while(machine.jit_busy()) await idle();
+    try { machine.restore_state(state); }
+    catch(e) { $("status").textContent = "Restore failed: " + e; return; }
+    if(was_running) resume();
+}
+window.save_state = save_state;
+window.restore_state = restore_state;
+
 $("start").onclick = start;
+$("save").onclick = async () => {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([await save_state()]));
+    link.download = "v86state.bin";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+};
+$("restore").onclick = () => $("restore_file").click();
+$("restore_file").onchange = async () => {
+    const file = $("restore_file").files[0];
+    $("restore_file").value = "";
+    if(file) await restore_state(new Uint8Array(await file.arrayBuffer()));
+};
 $("pause").onclick = () => running ? pause() : resume();
 $("reset").onclick = () => machine.reset();
 $("ctrl_alt_del").onclick = () => { for(const [code, down] of [["ControlLeft", 1], ["AltLeft", 1], ["Delete", 1], ["Delete", 0], ["AltLeft", 0], ["ControlLeft", 0]]) machine.key_event(code, !!down); };
