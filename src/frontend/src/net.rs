@@ -28,9 +28,18 @@ const TCP_EVENT_DATA: i32 = 4;
 const TCP_EVENT_RELEASE: i32 = 7;
 const ETH_HEADER_SIZE: usize = 14;
 
+/// The card the network's frames go to: the NE2000, or virtio-net (the core's index of its transport)
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Card {
+    #[default]
+    Ne2k,
+    Virtio(i32),
+}
+
 #[derive(Default)]
 pub(crate) struct Network {
     pub present: bool,
+    card: Card,
     /// every frame to the page (a relay outside), none to the services
     relay: bool,
     /// DNS over HTTPS: the server's URL for questions
@@ -62,6 +71,7 @@ struct Wire {
     exports: Object,
     memory: WebAssembly::Memory,
     id: i32,
+    card: Card,
 }
 
 impl Wire {
@@ -227,7 +237,7 @@ async fn dns_over_https(wire: Wire, url: String, frame: Vec<u8>, question: Vec<u
         if length > 0 {
             let out = call(&wire.exports, "net_output", &[]).as_f64().unwrap_or(0.0) as u32;
             let reply = Uint8Array::new_with_byte_offset_and_length(&wire.memory.buffer(), out, length).to_vec();
-            deliver(&wire.exports, &wire.memory, &reply);
+            deliver(&wire.exports, &wire.memory, wire.card, &reply);
         }
         Ok(())
     }.await;
@@ -236,8 +246,15 @@ async fn dns_over_https(wire: Wire, url: String, frame: Vec<u8>, question: Vec<u
     }
 }
 
-/// A frame onto the wire to the card (src/ne2k.js receive: its filter, ring and interrupt are the core's)
-fn deliver(exports: &Object, memory: &WebAssembly::Memory, frame: &[u8]) {
+/// A frame onto the wire to the card (src/ne2k.js receive: its filter, ring and interrupt are the core's; or
+/// src/virtio_net.js's: to the receive queue, dropped when the driver has no buffer)
+fn deliver(exports: &Object, memory: &WebAssembly::Memory, card: Card, frame: &[u8]) {
+    if let Card::Virtio(d) = card {
+        let at = call(exports, "virtio_scratch", &[num(frame.len() as f64)]).as_f64().unwrap_or(0.0) as u32;
+        Uint8Array::new_with_byte_offset_and_length(&memory.buffer(), at, frame.len() as u32).copy_from(frame);
+        call(exports, "virtio_net_receive", &[num(d as f64), num(frame.len() as f64)]);
+        return;
+    }
     let at = call(exports, "ne2k_scratch", &[num(frame.len() as f64)]).as_f64().unwrap_or(0.0) as u32;
     Uint8Array::new_with_byte_offset_and_length(&memory.buffer(), at, frame.len() as u32).copy_from(frame);
     if super::truthy(&call(exports, "ne2k_filter", &[num(frame.len() as f64)])) {
@@ -255,23 +272,32 @@ fn web_log(text: &str) {
 impl Core {
     fn int(&self, name: &str, args: &[JsValue]) -> u32 { self.call(name, args).as_f64().unwrap_or(0.0) as u32 }
 
-    /// The card (src/ne2k.js: port 0x300, PCI 00:05.0, a MAC address 00:22:15:xx:xx:xx) and the services' settings
-    pub(crate) fn net_setup(&self, relay: bool, doh_server: Option<String>) {
-        let random = || (js_sys::Math::random() * 255.0) as u32;
-        let mac_low = 0x15u32 << 24 | random() << 16 | random() << 8 | random();
-        self.call("ne2k_add", &[num(0x300 as f64), num((0x05 << 3) as f64), num(0x0022 as f64), num(mac_low as f64)]);
+    /// The card (src/ne2k.js: port 0x300, PCI 00:05.0, a MAC address 00:22:15:xx:xx:xx; or virtio-net) and the
+    /// services' settings
+    pub(crate) fn net_setup(&self, relay: bool, doh_server: Option<String>, virtio: bool) -> Result<(), String> {
+        let card = if virtio {
+            Card::Virtio(self.virtio_net_setup()?)
+        }
+        else {
+            let random = || (js_sys::Math::random() * 255.0) as u32;
+            let mac_low = 0x15u32 << 24 | random() << 16 | random() << 8 | random();
+            self.call("ne2k_add", &[num(0x300 as f64), num((0x05 << 3) as f64), num(0x0022 as f64), num(mac_low as f64)]);
+            Card::Ne2k
+        };
         let be = |b: &[u8]| b.iter().fold(0u32, |a, &x| a << 8 | x as u32) as f64;
         self.call("net_configure", &[num(0.0), num(be(&ROUTER_MAC[..4])), num(be(&ROUTER_MAC[4..])), num(be(&ROUTER_IP)),
             num(be(&VM_IP)), JsValue::from_bool(true), JsValue::from_bool(doh_server.is_none()), num(0.0)]);
         let mut network = self.network.borrow_mut();
         network.present = true;
+        network.card = card;
         network.relay = relay;
         // (a host as src/browser/fake_network.js takes it; or the URL itself)
         let server = doh_server.filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_DOH_SERVER.to_string());
         network.doh_url = if server.contains("://") { server } else { format!("https://{}/dns-query", server) };
+        Ok(())
     }
 
-    /// A frame the card sent (the ne2k_send import)
+    /// A frame the card sent (the ne2k_send import; virtio-net's model event)
     pub(crate) fn net_send(&self, data: u32, length: i32) {
         let frame = Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), data, length.max(0) as u32).to_vec();
         if self.network.borrow().relay {
@@ -295,7 +321,7 @@ impl Core {
             let ip_length = u16::from_be_bytes([frame[ETH_HEADER_SIZE + 2], frame[ETH_HEADER_SIZE + 3]]) as usize;
             let ip_end = ETH_HEADER_SIZE + ip_length.min(frame.len() - ETH_HEADER_SIZE);
             let question = frame[(ETH_HEADER_SIZE + ihl + UDP_HEADER_SIZE).min(ip_end)..ip_end].to_vec();
-            let wire = Wire { exports: self.exports.clone(), memory: self.memory.clone(), id: 0 };
+            let wire = Wire { exports: self.exports.clone(), memory: self.memory.clone(), id: 0, card: self.network.borrow().card };
             wasm_bindgen_futures::spawn_local(dns_over_https(wire, self.network.borrow().doh_url.clone(), frame, question));
         }
     }
@@ -321,7 +347,7 @@ impl Core {
                     Some(http) => http.take(&bytes()).map(|r| r.map(|r| (r, std::mem::take(&mut http.buffer)))),
                     None => return,
                 };
-                let wire = Wire { exports: self.exports.clone(), memory: self.memory.clone(), id };
+                let wire = Wire { exports: self.exports.clone(), memory: self.memory.clone(), id, card: self.network.borrow().card };
                 match result {
                     Ok(Some((request, body))) => wasm_bindgen_futures::spawn_local(dispatch_fetch(wire, request, body)),
                     Ok(None) => {},
@@ -336,7 +362,7 @@ impl Core {
     }
 
     /// A frame onto the wire to the card
-    pub(crate) fn net_deliver(&self, frame: &[u8]) { deliver(&self.exports, &self.memory, frame); }
+    pub(crate) fn net_deliver(&self, frame: &[u8]) { deliver(&self.exports, &self.memory, self.network.borrow().card, frame); }
 }
 
 #[wasm_bindgen]

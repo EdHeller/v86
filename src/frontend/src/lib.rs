@@ -379,11 +379,16 @@ impl Machine {
         // (doh_server: DNS over HTTPS through that server, else static DNS answers)
         let relay = get(config, "net_relay").as_bool() == Some(true);
         if get(config, "net").as_bool() == Some(true) || relay {
-            self.core.borrow().as_ref().unwrap().net_setup(relay, get(config, "doh_server").as_string());
+            let virtio = get(config, "net_device").as_string().as_deref() == Some("virtio");
+            self.core.borrow().as_ref().unwrap().net_setup(relay, get(config, "doh_server").as_string(), virtio)
+                .map_err(|e| JsValue::from_str(&e))?;
         }
-        // virtio-console (virtio_console: true)
+        // virtio-console (virtio_console: true), virtio-rng (virtio_rng: true)
         if get(config, "virtio_console").as_bool() == Some(true) {
             self.core.borrow().as_ref().unwrap().virtio_console_setup().map_err(|e| JsValue::from_str(&e))?;
+        }
+        if get(config, "virtio_rng").as_bool() == Some(true) {
+            self.core.borrow().as_ref().unwrap().virtio_rng_setup().map_err(|e| JsValue::from_str(&e))?;
         }
         // the VGA (src/vga.js VGAScreen): its planar memory and register ports, the SVGA memory
         self.call("vga_legacy_init", &[]);

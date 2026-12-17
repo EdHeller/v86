@@ -3,11 +3,13 @@
 // what src/virtio.js still does around them is here: the function's configuration space with its capabilities (one
 // I/O BAR each: common configuration, notifications, ISR, device-specific configuration), the transport's fields
 // filled in, a reset (a 0 written to the device status) and the device-specific configuration's fields.
-// Devices: virtio-console (src/virtio_console.js: four ports, port 0 the console).
+// Devices: virtio-console (src/virtio_console.js: four ports, port 0 the console), virtio-rng, virtio-net (the
+// network's card instead of the NE2000: src/frontend/src/net.rs).
 
 use super::{num, Core, Machine};
 use js_sys::{Int32Array, Uint8Array};
 use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
 
 const VIRTIO_PCI_VENDOR_ID: u16 = 0x1AF4;
 const VIRTIO_F_VERSION_1: u32 = 32;
@@ -40,6 +42,8 @@ const COMMON_BYTES: u32 = 56;
 /// What a device is (its model in the core) and what its configuration holds
 pub(crate) enum Kind {
     Console { ports: u32, cols: u32, rows: u32 },
+    Rng,
+    Net { mac: [u8; 6], mtu: u32 },
 }
 
 pub(crate) struct Device {
@@ -64,7 +68,10 @@ struct Options {
     /// the queues' sizes and notification offsets
     queues: Vec<(u32, u32)>,
     notify_handlers: u32,
-    devcfg: Vec<u32>,
+    /// every queue notifies at the same address
+    single_handler: bool,
+    /// the device-specific configuration's fields (None: no such capability)
+    devcfg: Option<Vec<u32>>,
 }
 
 /// A BAR's size for `bytes`: a power of two, at least 16
@@ -78,6 +85,14 @@ impl Device {
                 0 => cols as i32,
                 1 => rows as i32,
                 2 => ports as i32,
+                _ => 0,
+            },
+            Kind::Rng => 0,
+            // the MAC, status (link up), the queue pairs, the MTU
+            Kind::Net { mac, mtu } => match field {
+                0..=5 => mac[field] as i32,
+                6 | 7 => 1,
+                8 => mtu as i32,
                 _ => 0,
             },
         }
@@ -108,14 +123,15 @@ impl Core {
         space[0x3D] = 0x01;
 
         let notify_bytes = 2 * o.notify_handlers;
-        let devcfg_bytes: u32 = o.devcfg.iter().sum();
+        let devcfg_bytes: u32 = o.devcfg.iter().flatten().sum();
+        let multiplier: u32 = if o.single_handler { 0 } else { 2 };
         // (type, BAR, its port, its bytes, extra: the notification multiplier)
         let mut caps: Vec<(u8, u8, u32, u32, Vec<u8>)> = vec![
             (1, 0, o.ports[0], COMMON_BYTES, vec![]),
-            (2, 1, o.ports[1], notify_bytes, 2u32.to_le_bytes().to_vec()),
+            (2, 1, o.ports[1], notify_bytes, multiplier.to_le_bytes().to_vec()),
             (3, 2, o.ports[2], 1, vec![]),
         ];
-        if !o.devcfg.is_empty() {
+        if o.devcfg.is_some() {
             caps.push((4, 3, o.ports[3], devcfg_bytes, vec![]));
         }
         let mut next = 0x40usize;
@@ -151,7 +167,7 @@ impl Core {
             f.set_index(F_DEV_FEAT + i, features[i as usize] as i32);
             f.set_index(F_DRV_FEAT + i, features[i as usize] as i32);
         }
-        let device = Device { core: d, kind, devcfg: o.devcfg, queues: o.queues, features };
+        let device = Device { core: d, kind, devcfg: o.devcfg.unwrap_or_default(), queues: o.queues, features };
         // (the space through the core's memory)
         let at = self.bytes_to_core(&space);
         self.call("pci_add_function", &[num(o.pci_id as f64), num(at)]);
@@ -224,16 +240,78 @@ impl Core {
         if write { 0 } else if size == 32 { -1 } else { (1 << size) - 1 }
     }
 
-    /// From a device model: a console port's output
+    /// From a device model: a console port's output; virtio-net's frame to send (0) or the driver's MAC address (1)
     pub(crate) fn virtio_model_event(&self, d: i32, kind: i32, data: u32, length: i32) {
-        let bytes = Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), data, length.max(0) as u32).to_vec();
-        let devices = self.virtio.borrow();
-        if let Some(Kind::Console { .. }) = devices.iter().find(|x| x.core == d).map(|x| &x.kind) {
-            let mut out = self.console_output.borrow_mut();
-            if let Some(port) = out.get_mut(kind as usize) {
-                port.extend_from_slice(&bytes);
-            }
+        let bytes = || Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), data, length.max(0) as u32).to_vec();
+        let mut devices = self.virtio.borrow_mut();
+        match devices.iter_mut().find(|x| x.core == d).map(|x| &mut x.kind) {
+            Some(Kind::Console { .. }) => {
+                let mut out = self.console_output.borrow_mut();
+                if let Some(port) = out.get_mut(kind as usize) {
+                    port.extend_from_slice(&bytes());
+                }
+            },
+            Some(Kind::Net { mac, .. }) => {
+                if kind == 1 && length >= 6 {
+                    mac.copy_from_slice(&bytes()[..6]);
+                }
+                else if kind == 0 {
+                    drop(devices);
+                    self.net_send(data, length);
+                }
+            },
+            _ => {},
         }
+    }
+
+    /// virtio-rng as src/virtio_rng.js makes it (00:0d.0, ports 0xE800...), its model the core's with a key from the
+    /// host's randomness
+    pub(crate) fn virtio_rng_setup(&self) -> Result<(), String> {
+        let d = self.virtio_add(Options {
+            pci_id: 0x0D << 3,
+            device_id: 0x1044,
+            subsystem_device_id: 4,
+            ports: [0xE800, 0xE900, 0xE700, 0xE600],
+            features: vec![VIRTIO_F_VERSION_1],
+            queues: vec![(64, 0)],
+            notify_handlers: 1,
+            single_handler: true,
+            devcfg: Some(vec![]),
+        }, Kind::Rng)?;
+        let mut key = vec![num(d as f64)];
+        let crypto = super::get(&js_sys::global(), "crypto");
+        let words = js_sys::Uint32Array::new_with_length(8);
+        if let Ok(f) = super::get(&crypto, "getRandomValues").dyn_into::<js_sys::Function>() {
+            let _ = f.call1(&crypto, &words);
+        }
+        for i in 0..8 {
+            // (without crypto: Math.random)
+            let w = words.get_index(i);
+            key.push(num(if w != 0 { w as f64 } else { (js_sys::Math::random() * 4294967296.0).floor() }));
+        }
+        self.call("virtio_rng_attach", &key);
+        Ok(())
+    }
+
+    /// virtio-net as src/virtio_net.js makes it (00:0a.0, ports 0xC800..., one queue pair and the control queue, a MAC
+    /// address 00:22:15:xx:xx:xx, MTU 1500), its model the core's: the core's index of its transport
+    pub(crate) fn virtio_net_setup(&self) -> Result<i32, String> {
+        let random = || (js_sys::Math::random() * 255.0) as u8;
+        let mac = [0x00, 0x22, 0x15, random(), random(), random()];
+        // VIRTIO_NET_F_MAC, _STATUS, _MQ, _MTU, _CTRL_VQ, _CTRL_MAC_ADDR
+        let d = self.virtio_add(Options {
+            pci_id: 0x0A << 3,
+            device_id: 0x1041,
+            subsystem_device_id: 1,
+            ports: [0xC800, 0xC900, 0xC700, 0xC600],
+            features: vec![5, 16, 22, 3, 17, 23, VIRTIO_F_VERSION_1],
+            queues: vec![(1024, 0), (1024, 1), (16, 2)],
+            notify_handlers: 3,
+            single_handler: false,
+            devcfg: Some(vec![1, 1, 1, 1, 1, 1, 2, 2, 2]),
+        }, Kind::Net { mac, mtu: 1500 })?;
+        self.call("virtio_net_attach", &[num(d as f64)]);
+        Ok(d)
     }
 
     /// virtio-console as src/virtio_console.js makes it (00:0c.0, ports 0xB800..., four ports), its model the core's
@@ -253,7 +331,8 @@ impl Core {
             features: vec![0, 1, VIRTIO_F_VERSION_1],
             queues,
             notify_handlers: 4,
-            devcfg: vec![2, 2, 4, 4],
+            single_handler: false,
+            devcfg: Some(vec![2, 2, 4, 4]),
         }, Kind::Console { ports: PORTS, cols: 80, rows: 25 })?;
         self.call("virtio_console_attach", &[num(d as f64), num(PORTS as f64)]);
         self.call("virtio_console_set_size", &[num(d as f64), num(80.0), num(25.0)]);

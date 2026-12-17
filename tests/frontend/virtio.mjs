@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// The Rust front end's virtio-console (src/frontend/src/virtio.rs, the core's transport and model): buildroot writes
-// to /dev/hvc0 and the front end gets it (take_console); text sent to the port (console_send) is what cat reads from
-// it. As tests/devices/virtio_console.js. Needs build/frontend/v86_front.js and build/v86.wasm.
+// The Rust front end's virtio devices (src/frontend/src/virtio.rs, the core's transport and models): virtio-console,
+// buildroot writes to /dev/hvc0 and the front end gets it (take_console), text sent to the port (console_send) is what
+// head reads from it (as tests/devices/virtio_console.js); virtio-rng is the kernel's hardware RNG and gives bytes. Needs build/frontend/v86_front.js and build/v86.wasm.
 import fs from "node:fs";
 import timers from "node:timers";
 import url from "node:url";
@@ -15,6 +15,7 @@ const machine = await front.Machine.create(fs.readFileSync(ROOT + (process.env.C
     cmdline: "console=ttyS0 tsc=reliable mitigations=off random.trust_cpu=on",
     disable_jit: process.env.JIT === "0",
     virtio_console: true,
+    virtio_rng: true,
 });
 
 let serial = "", hvc = "", stage = 0, sent_at = 0;
@@ -46,6 +47,15 @@ while(Date.now() - t0 < 120000)
     else if(stage === 3 && /pong\r?\n~% $/.test(serial))
     {
         console.log("ok: what was sent to the port, read from /dev/hvc0");
+        stage = 4;
+        serial = "";
+        machine.serial_send(new TextEncoder().encode("cat /sys/class/misc/hw_random/rng_current; head -c 32 /dev/hwrng | od -An -tx1 | tr -d ' \\n'; echo\n"));
+    }
+    else if(stage === 4 && /\n([0-9a-f]{64})\r?\n~% $/.test(serial))
+    {
+        const bytes = serial.match(/\n([0-9a-f]{64})\r?\n/)[1];
+        if(!/virtio_rng/.test(serial) || /^(00)+$/.test(bytes)) break;
+        console.log("ok: virtio-rng is the hardware RNG, 32 bytes: " + bytes);
         process.exit(0);
     }
     if(wait > 0) await new Promise(r => setTimeout(r, Math.min(wait, 10)));

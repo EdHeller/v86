@@ -2,7 +2,8 @@
 // The Rust front end's network (src/frontend/src/net.rs): the NE2000 card with the core's network services.
 // Buildroot gets an address by DHCP, pings the router and fetches a page from a local HTTP server (port 80
 // relayed through fetch; N.external is localhost:N) with a GET and a POST. Its names are looked up with DNS over
-// HTTPS, which the same server answers (every name 10.1.2.3). Needs build/frontend/v86_front.js and build/v86.wasm.
+// HTTPS, which the same server answers (every name 10.1.2.3). NET_DEVICE=virtio: through virtio-net instead of the
+// NE2000. Needs build/frontend/v86_front.js and build/v86.wasm.
 import fs from "node:fs";
 import http from "node:http";
 import timers from "node:timers";
@@ -47,6 +48,7 @@ const machine = await front.Machine.create(fs.readFileSync(ROOT + (process.env.C
     cmdline: "console=ttyS0 tsc=reliable mitigations=off random.trust_cpu=on",
     disable_jit: process.env.JIT === "0",
     net: true,
+    net_device: process.env.NET_DEVICE || "ne2k",
     doh_server: `http://127.0.0.1:${port}/dns-query`,
 });
 const steps = [
