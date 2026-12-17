@@ -369,7 +369,9 @@ impl Machine {
         self.call("pci_set_q35", &[JsValue::from_bool(false)]);
         self.call("pci_add_i440fx_functions", &[]);
         self.call("rtc_init", &[num(js_sys::Date::now()), num(microtick())]);
-        self.call("boot_fill_cmos", &[num(BOOT_ORDER_CD_FIRST as f64), num(1.0), JsValue::from_bool(false)]);
+        // (boot_order: src/const.js's, CD-ROM first unless given)
+        let boot_order = get(config, "boot_order").as_f64().filter(|&b| b > 0.0).unwrap_or(BOOT_ORDER_CD_FIRST as f64);
+        self.call("boot_fill_cmos", &[num(boot_order), num(1.0), JsValue::from_bool(false)]);
         self.call("dma_init", &[]);
         self.call("ps2_init", &[JsValue::from_bool(false)]);
         self.call("uart_init", &[num(0.0)]);

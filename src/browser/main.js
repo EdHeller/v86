@@ -1,4 +1,5 @@
 import { V86 } from "./starter.js";
+import { RustV86 } from "./rust_v86.js";
 import { LOG_NAMES } from "../const.js";
 import { SyncBuffer, SyncFileBuffer } from "../buffer.js";
 import { h, pad0, pads, hex_dump, dump_file, download, round_up_to_next_power_of_2 } from "../lib.js";
@@ -2393,7 +2394,9 @@ function start_emulation(profile, query_args)
         push_state(new_query_args);
     }
 
-    const emulator = new V86({
+    // (index.html?engine=rust: the Rust front end, src/browser/rust_v86.js)
+    const Engine = new URLSearchParams(location.search).get("engine") === "rust" ? RustV86 : V86;
+    const emulator = new Engine({
         wasm_path: "build/" + (DEBUG ? "v86-debug.wasm" : "v86.wasm") + query_append(),
         screen: {
             container: $("screen_container"),
@@ -3417,7 +3420,8 @@ function init_filesystem_panel(emulator)
 
 function debug_start(emulator)
 {
-    if(!emulator.v86)
+    // (the debug panel reads the JavaScript emulator's CPU)
+    if(!emulator.v86 || emulator instanceof RustV86)
     {
         return;
     }
