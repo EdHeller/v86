@@ -2,7 +2,8 @@
 // rust.html (the Rust front end's page) in headless Chromium: buildroot boots to its shell on the text screen,
 // a command typed with the browser's key events runs, its output shows on the page. Serves the repository on a
 // local port. Needs Playwright with Chromium, build/frontend/v86_front.js and build/v86.wasm.
-// SCREENSHOT=file.png saves the page at the end.
+// SCREENSHOT=file.png saves the page at the end. RELAY=1: the page's network through a WebSocket relay (rust.html
+// relay=...), which the test serves in the page (tests/frontend/peer.mjs answers ARP and pings), and the guest pings.
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -10,6 +11,8 @@ import url from "node:url";
 import module from "node:module";
 const ROOT = url.fileURLToPath(new URL("../../", import.meta.url));
 const { chromium } = module.createRequire(import.meta.url)("playwright");
+import { peer, counts } from "./peer.mjs";
+const RELAY = !!process.env.RELAY;
 
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm" };
 const server = http.createServer((request, response) =>
@@ -26,11 +29,14 @@ const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
 const errors = [];
 page.on("pageerror", e => errors.push(e.message));
+if(RELAY) await page.routeWebSocket("ws://relay.test/", ws => {
+    ws.onMessage(message => { for(const reply of peer(new Uint8Array(message))) ws.send(Buffer.from(reply)); });
+});
 let ok = false;
 try
 {
     const t0 = Date.now();
-    await page.goto(base + "rust.html?autostart=1");
+    await page.goto(base + "rust.html?autostart=1" + (RELAY ? "&relay=ws://relay.test/" : ""));
     await page.waitForFunction(() => window.machine && /^~%$/m.test(document.getElementById("text").textContent), null, { timeout: 120000, polling: 100 });
     console.log("shell on the page after " + ((Date.now() - t0) / 1000).toFixed(1) + " s");
     await page.focus("#screen");
@@ -44,6 +50,12 @@ try
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => /^O42K$/m.test(document.getElementById("text").textContent), null, { timeout: 30000, polling: 100 });
     console.log("ok: typed in the page, the output on its screen");
+    if(RELAY)
+    {
+        await page.keyboard.type("ifconfig eth0 10.0.2.15 up; ping -c 2 10.0.2.1\n");
+        await page.waitForFunction(() => /2 packets transmitted, 2 received/.test(document.getElementById("text").textContent), null, { timeout: 30000, polling: 100 });
+        console.log(`ok: pinged through the relay (${counts.arp_requests} ARP requests, ${counts.pings} pings)`);
+    }
     ok = true;
 }
 catch(e)

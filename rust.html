@@ -10,6 +10,7 @@
     and the buttons on to it, and puts what it draws on the screen.
     Query: ?bzimage=images/buildroot-bzimage68.bin&cmdline=...&fda=...&hda=...&hdb=...&cdrom=...&memory=128 (MB)
     &serial=1 (the console on COM1) &net=0 (no network card; with it, HTTP to port 80 goes through fetch)
+    &relay=wss://... (every frame of the card through a WebSocket relay instead, as src/browser/network.js)
 -->
 <style>
     :root { --bg: #fff; --fg: #111; --muted: #666; --screen: #000; --screen-fg: #ccc; }
@@ -57,7 +58,9 @@ async function start()
         cdrom: await bytes(query.get("cdrom")),
         cmdline: query.get("cmdline") ?? ((query.get("serial") ? "console=ttyS0 " : "") + "tsc=reliable mitigations=off random.trust_cpu=on"),
         net: query.get("net") !== "0",
+        net_relay: !!query.get("relay"),
     });
+    if(query.get("relay")) connect_relay(query.get("relay"));
     window.machine = machine;
     for(const id of ["pause", "reset", "ctrl_alt_del"]) $(id).disabled = false;
     $("screen").focus();
@@ -72,7 +75,7 @@ function run()
     const wait = machine.run_slice();
     const serial = machine.take_serial();
     if(serial.length) $("serial").textContent += new TextDecoder().decode(serial);
-    machine.take_net_frames(); // (no relay for other traffic yet)
+    for(const frame of machine.take_net_frames()) relay_send(frame);
     // (another slice at once, after the browser's other work: a message, which setTimeout's 4 ms clamp does not
     // delay; or when the machine wants to run again)
     if(wait > 0) timer = setTimeout(run, Math.min(wait, 10));
@@ -80,6 +83,24 @@ function run()
 }
 const channel = new MessageChannel();
 channel.port1.onmessage = run;
+
+// the relay (src/browser/network.js): frames both ways as binary messages; queued while it connects, and it connects
+// again when it closes
+let socket, socket_queue = [];
+function connect_relay(url)
+{
+    socket = new WebSocket(url);
+    socket.binaryType = "arraybuffer";
+    socket.onopen = () => { for(const frame of socket_queue) socket.send(frame); socket_queue = []; };
+    socket.onmessage = e => machine.net_receive(new Uint8Array(e.data));
+    socket.onclose = () => setTimeout(() => connect_relay(url), 10000);
+}
+function relay_send(frame)
+{
+    if(!socket) return;
+    if(socket.readyState === WebSocket.OPEN) socket.send(frame);
+    else if(socket_queue.length < 64) socket_queue.push(frame);
+}
 
 function resume() { running = true; $("pause").textContent = "Pause"; $("status").textContent = "Running"; if(!timer) run(); }
 function pause() { running = false; $("pause").textContent = "Resume"; $("status").textContent = "Paused"; }

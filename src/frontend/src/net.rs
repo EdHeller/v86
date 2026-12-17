@@ -27,6 +27,8 @@ const ETH_HEADER_SIZE: usize = 14;
 #[derive(Default)]
 pub(crate) struct Network {
     pub present: bool,
+    /// every frame to the page (a relay outside), none to the services
+    relay: bool,
     /// frames for the guest, delivered after the slice; frames from the guest for the page
     pub to_guest: Vec<Vec<u8>>,
     pub to_page: Vec<Vec<u8>>,
@@ -202,19 +204,25 @@ impl Core {
     fn int(&self, name: &str, args: &[JsValue]) -> u32 { self.call(name, args).as_f64().unwrap_or(0.0) as u32 }
 
     /// The card (src/ne2k.js: port 0x300, PCI 00:05.0, a MAC address 00:22:15:xx:xx:xx) and the services' settings
-    pub(crate) fn net_setup(&self) {
+    pub(crate) fn net_setup(&self, relay: bool) {
         let random = || (js_sys::Math::random() * 255.0) as u32;
         let mac_low = 0x15u32 << 24 | random() << 16 | random() << 8 | random();
         self.call("ne2k_add", &[num(0x300 as f64), num((0x05 << 3) as f64), num(0x0022 as f64), num(mac_low as f64)]);
         let be = |b: &[u8]| b.iter().fold(0u32, |a, &x| a << 8 | x as u32) as f64;
         self.call("net_configure", &[num(0.0), num(be(&ROUTER_MAC[..4])), num(be(&ROUTER_MAC[4..])), num(be(&ROUTER_IP)),
             num(be(&VM_IP)), JsValue::from_bool(true), JsValue::from_bool(true), num(0.0)]);
-        self.network.borrow_mut().present = true;
+        let mut network = self.network.borrow_mut();
+        network.present = true;
+        network.relay = relay;
     }
 
     /// A frame the card sent (the ne2k_send import)
     pub(crate) fn net_send(&self, data: u32, length: i32) {
         let frame = Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), data, length.max(0) as u32).to_vec();
+        if self.network.borrow().relay {
+            self.network.borrow_mut().to_page.push(frame);
+            return;
+        }
         let at = self.int("net_input", &[num(frame.len() as f64)]);
         Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), at, frame.len() as u32).copy_from(&frame);
         let result = self.call("net_handle", &[num(0.0), num(js_sys::Date::now())]).as_f64().unwrap_or(0.0) as i32;
