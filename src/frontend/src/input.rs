@@ -156,15 +156,42 @@ impl Machine {
     /// The mouse buttons' state
     pub fn mouse_buttons(&self, left: bool, middle: bool, right: bool) {
         self.call("ps2_mouse_send_click", &[num(left as i32 as f64), num(middle as i32 as f64), num(right as i32 as f64)]);
+        if let Some(d) = self.virtio_input(false) {
+            self.call("virtio_input_click", &[num(d as f64), JsValue::from_bool(left), JsValue::from_bool(middle), JsValue::from_bool(right)]);
+        }
+    }
+
+    /// The pointer at (x, y) on a screen of width × height, for virtio-input's tablet (src/browser/mouse.js
+    /// "mouse-absolute"): whether there is one
+    pub fn mouse_absolute(&self, x: f64, y: f64, width: f64, height: f64) -> bool {
+        match self.virtio_input(false) {
+            Some(d) => {
+                self.call("virtio_input_absolute", &[num(d as f64), num(x), num(y), num(width), num(height)]);
+                true
+            },
+            None => false,
+        }
     }
 
     /// The wheel turned (+1 a step up, -1 down: src/browser/mouse.js), and tilted
     pub fn mouse_wheel(&self, dy: f64, dx: f64) {
         self.call("ps2_mouse_wheel", &[num(dy), num(dx)]);
+        if let Some(d) = self.virtio_input(false) {
+            self.call("virtio_input_wheel", &[num(d as f64), num(dy)]);
+        }
     }
 }
 
 impl Machine {
+    /// virtio-input's keyboard (`keyboard`) or tablet: the core's index of its transport
+    pub(crate) fn virtio_input(&self, keyboard: bool) -> Option<i32> {
+        let core = self.core.borrow();
+        match core.as_ref()?.virtio_input.get() {
+            Some((d, k)) if k == keyboard => Some(d),
+            _ => None,
+        }
+    }
+
     fn send_key(&self, scancode: u16, down: bool) {
         let release = if down { 0 } else { 0x80 };
         if scancode > 0xFF {

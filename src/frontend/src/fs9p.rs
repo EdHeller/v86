@@ -90,6 +90,7 @@ impl Core {
             features: vec![0, 32, 29, 28],
             queues: vec![(32, 0)],
             notify_handlers: 1,
+            class_code: 0x000200,
             single_handler: false,
             devcfg: Some(devcfg),
         }, super::virtio::Kind::P9 { tag: b"host9p".to_vec() })?;

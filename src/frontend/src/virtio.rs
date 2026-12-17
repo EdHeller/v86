@@ -54,6 +54,8 @@ pub(crate) enum Kind {
     Blk { image: Vec<u8>, sectors: u64 },
     /// virtio-9p (src/frontend/src/fs9p.rs): its mount tag
     P9 { tag: Vec<u8> },
+    /// virtio-input (src/virtio_input.js): the configuration by (select, subsel) and the selected entry
+    Input { config: Vec<((u8, u8), Vec<u8>)>, select: u8, subsel: u8 },
 }
 
 pub(crate) struct Device {
@@ -78,6 +80,8 @@ pub(crate) struct Options {
     /// the queues' sizes and notification offsets
     pub queues: Vec<(u32, u32)>,
     pub notify_handlers: u32,
+    /// the class, subclass and programming interface (0x000200 as src/virtio.js's default)
+    pub class_code: u32,
     /// every queue notifies at the same address
     pub single_handler: bool,
     /// the device-specific configuration's fields (None: no such capability)
@@ -98,6 +102,20 @@ impl Device {
                 _ => 0,
             },
             Kind::Rng => 0,
+            // select, subsel, the selected entry's size, reserved, its bytes as 32 dwords
+            Kind::Input { ref config, select, subsel } => {
+                let entry = config.iter().find(|(key, _)| *key == (select, subsel)).map(|(_, v)| &v[..]).unwrap_or(&[]);
+                match field {
+                    0 => select as i32,
+                    1 => subsel as i32,
+                    2 => entry.len() as i32,
+                    3 | 4 => 0,
+                    _ => {
+                        let at = 4 * (field - 5);
+                        (0..4).map(|i| (entry.get(at + i).copied().unwrap_or(0) as i32) << (8 * i)).fold(0, |a, b| a | b)
+                    },
+                }
+            },
             // the tag's length, its bytes
             Kind::P9 { ref tag } => if field == 0 { tag.len() as i32 } else { tag.get(field - 1).copied().unwrap_or(0) as i32 },
             // capacity (two dwords), size_max, seg_max, the geometry (none), blk_size
@@ -137,7 +155,8 @@ impl Core {
         let [sl, sh] = o.subsystem_device_id.to_le_bytes();
         // vendor, device, command (I/O, memory, bus master; no INTx disable), status (a capabilities list), revision 1,
         // class 00 02 00 (as src/virtio.js), subsystem, the capabilities at 0x40, interrupt pin A
-        space[..12].copy_from_slice(&[vl, vh, dl, dh, 0x07, 0x05, 0x10, 0x00, 0x01, 0x00, 0x02, 0x00]);
+        let [prog, sub, class, _] = o.class_code.to_le_bytes();
+        space[..12].copy_from_slice(&[vl, vh, dl, dh, 0x07, 0x05, 0x10, 0x00, 0x01, prog, sub, class]);
         space[0x2C..0x30].copy_from_slice(&[vl, vh, sl, sh]);
         space[0x34] = 0x40;
         space[0x3D] = 0x01;
@@ -242,7 +261,18 @@ impl Core {
 
     /// The device-specific configuration: a read of `size` bits at `offset` (a narrower one its part of the field, a
     /// wider one the whole field), or a write (its fields are read-only here)
-    pub(crate) fn virtio_config(&self, d: i32, offset: i32, size: i32, write: bool, _value: i32) -> i32 {
+    pub(crate) fn virtio_config(&self, d: i32, offset: i32, size: i32, write: bool, value: i32) -> i32 {
+        // (virtio-input's select and subsel, its writable fields)
+        if write {
+            if let Some(Kind::Input { select, subsel, .. }) = self.virtio.borrow_mut().iter_mut().find(|x| x.core == d).map(|x| &mut x.kind) {
+                match offset {
+                    0 => *select = value as u8,
+                    1 => *subsel = value as u8,
+                    _ => {},
+                }
+            }
+            return 0;
+        }
         let devices = self.virtio.borrow();
         let device = match devices.iter().find(|x| x.core == d) {
             Some(device) => device,
@@ -291,6 +321,69 @@ impl Core {
         }
     }
 
+    /// virtio-input as src/virtio_input.js makes it (00:10.0, ports 0x6800...: an event and a status queue), a keyboard
+    /// or a tablet with QEMU's configuration, its model the core's: the core's index of its transport
+    pub(crate) fn virtio_input_setup(&self, keyboard: bool) -> Result<i32, String> {
+        const CFG_ID_NAME: u8 = 0x01;
+        const CFG_ID_DEVIDS: u8 = 0x03;
+        const CFG_EV_BITS: u8 = 0x11;
+        const CFG_ABS_INFO: u8 = 0x12;
+        const EV_KEY: u8 = 1;
+        const EV_REL: u8 = 2;
+        const EV_ABS: u8 = 3;
+        const EV_LED: u8 = 0x11;
+        const EV_REP: u8 = 0x14;
+        const ABS_MAX: u32 = 0x7FFF;
+        // (src/virtio_input.js EXTENDED_KEYS' key codes, KEY_PAUSE)
+        const EXTENDED: [u16; 29] = [165, 163, 96, 97, 113, 164, 166, 114, 115, 98, 99, 100, 102, 103, 104, 105, 106, 107,
+            108, 109, 110, 111, 125, 126, 127, 116, 142, 143, 119];
+        let bitmap = |bits: &[u16]| {
+            let mut bytes = vec![0u8; bits.iter().max().map_or(0, |&m| (m as usize >> 3) + 1)];
+            for &bit in bits {
+                bytes[bit as usize >> 3] |= 1 << (bit & 7);
+            }
+            bytes
+        };
+        let u16s = |words: &[u16]| words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        let axis = |max: u32| [0, max, 0, 0, 0].iter().flat_map(|w: &u32| w.to_le_bytes()).collect::<Vec<u8>>();
+        let name = if keyboard { "QEMU Virtio Keyboard\0" } else { "QEMU Virtio Tablet\0" };
+        let mut config = vec![
+            ((CFG_ID_NAME, 0), name.as_bytes().to_vec()),
+            ((CFG_ID_DEVIDS, 0), u16s(&[6, 0x0627, if keyboard { 1 } else { 3 }, if keyboard { 1 } else { 2 }])),
+        ];
+        if keyboard {
+            let mut keys: Vec<u16> = (1..=0x58).filter(|&c| c != 0x54 && c != 0x55).collect();
+            keys.extend_from_slice(&EXTENDED);
+            config.push(((CFG_EV_BITS, EV_KEY), bitmap(&keys)));
+            config.push(((CFG_EV_BITS, EV_REP), vec![0]));
+            config.push(((CFG_EV_BITS, EV_LED), bitmap(&[0, 1, 2])));
+        }
+        else {
+            // BTN_LEFT, _RIGHT, _MIDDLE, _SIDE, _EXTRA, BTN_TOUCH, BTN_GEAR_DOWN, _UP; ABS_X, ABS_Y; REL_WHEEL
+            config.push(((CFG_EV_BITS, EV_KEY), bitmap(&[0x110, 0x111, 0x112, 0x113, 0x114, 0x14A, 0x150, 0x151])));
+            config.push(((CFG_EV_BITS, EV_ABS), bitmap(&[0, 1])));
+            config.push(((CFG_EV_BITS, EV_REL), vec![0, 1]));
+            config.push(((CFG_ABS_INFO, 0), axis(ABS_MAX)));
+            config.push(((CFG_ABS_INFO, 1), axis(ABS_MAX)));
+        }
+        let mut devcfg = vec![1, 1, 1, 1, 4];
+        devcfg.extend(std::iter::repeat(4).take(32));
+        let d = self.virtio_add(Options {
+            pci_id: 0x10 << 3,
+            device_id: 0x1052,
+            subsystem_device_id: 18,
+            ports: [0x6800, 0x6900, 0x6700, 0x6600],
+            features: vec![VIRTIO_F_VERSION_1],
+            queues: vec![(64, 0), (64, 1)],
+            notify_handlers: 2,
+            class_code: if keyboard { 0x090000 } else { 0x098000 },
+            single_handler: false,
+            devcfg: Some(devcfg),
+        }, Kind::Input { config, select: 0, subsel: 0 })?;
+        self.call("virtio_input_attach", &[num(d as f64)]);
+        Ok(d)
+    }
+
     /// virtio-rng as src/virtio_rng.js makes it (00:0d.0, ports 0xE800...), its model the core's with a key from the
     /// host's randomness
     pub(crate) fn virtio_rng_setup(&self) -> Result<(), String> {
@@ -302,6 +395,7 @@ impl Core {
             features: vec![VIRTIO_F_VERSION_1],
             queues: vec![(64, 0)],
             notify_handlers: 1,
+            class_code: 0x000200,
             single_handler: true,
             devcfg: Some(vec![]),
         }, Kind::Rng)?;
@@ -334,6 +428,7 @@ impl Core {
             features: vec![5, 16, 22, 3, 17, 23, VIRTIO_F_VERSION_1],
             queues: vec![(1024, 0), (1024, 1), (16, 2)],
             notify_handlers: 3,
+            class_code: 0x000200,
             single_handler: false,
             devcfg: Some(vec![1, 1, 1, 1, 1, 1, 2, 2, 2]),
         }, Kind::Net { mac, mtu: 1500 })?;
@@ -358,6 +453,7 @@ impl Core {
             features: vec![0, 1, VIRTIO_F_VERSION_1],
             queues,
             notify_handlers: 4,
+            class_code: 0x000200,
             single_handler: false,
             devcfg: Some(vec![2, 2, 4, 4]),
         }, Kind::Console { ports: PORTS, cols: 80, rows: 25 })?;
@@ -384,6 +480,7 @@ impl Core {
             features,
             queues: vec![(BLK_QUEUE_SIZE, 0)],
             notify_handlers: 1,
+            class_code: 0x000200,
             single_handler: true,
             devcfg: Some(vec![4, 4, 4, 4, 2, 1, 1, 4]),
         }, Kind::Blk { image, sectors })?;

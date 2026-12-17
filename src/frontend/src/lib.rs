@@ -54,6 +54,8 @@ struct Core {
     /// the virtio devices (src/frontend/src/virtio.rs) and the virtio-console ports' output
     virtio: RefCell<Vec<virtio::Device>>,
     console_output: RefCell<Vec<Vec<u8>>>,
+    /// virtio-input: the core's index of its transport, and whether it is the keyboard (else the tablet)
+    virtio_input: std::cell::Cell<Option<(i32, bool)>>,
     /// the 9p filesystem (src/frontend/src/fs9p.rs)
     fs9p: RefCell<Option<fs9p::Fs>>,
     /// the JIT's modules compiling now (a state is saved and restored without any: src/frontend/src/state.rs)
@@ -197,7 +199,7 @@ impl Machine {
             floppies: RefCell::new([Vec::new(), Vec::new()]),
             ide_drives: RefCell::new(Default::default()),
             network: RefCell::new(Default::default()),
-            virtio: Default::default(), console_output: Default::default(), fs9p: Default::default(),
+            virtio: Default::default(), console_output: Default::default(), virtio_input: Default::default(), fs9p: Default::default(),
             jit_in_flight: Default::default(), core_hash: state::hash(&core_bytes.to_vec()) });
 
         let mut machine = Machine { core: shared, _imports: closures, serial: Vec::new(), display: screen::Display::new(), keys_down: Vec::new(), mouse_pending: false,
@@ -223,8 +225,12 @@ impl Machine {
 
     /// Scan codes (set 1, as src/browser/keyboard.js sends them) to the keyboard
     pub fn send_scancodes(&self, codes: &[u8]) {
+        let virtio = self.virtio_input(true);
         for &code in codes {
             self.call("ps2_kbd_send_code", &[num(code as f64)]);
+            if let Some(d) = virtio {
+                self.call("virtio_input_scancode", &[num(d as f64), num(code as f64)]);
+            }
         }
     }
 
@@ -393,6 +399,18 @@ impl Machine {
         // virtio-console (virtio_console: true), virtio-rng (virtio_rng: true)
         if get(config, "virtio_console").as_bool() == Some(true) {
             self.core.borrow().as_ref().unwrap().virtio_console_setup().map_err(|e| JsValue::from_str(&e))?;
+        }
+        // virtio-input (virtio_input: "keyboard" or "tablet"): the keyboard's scancodes, or the absolute pointer, also go to it
+        if let Some(kind) = get(config, "virtio_input").as_string() {
+            let keyboard = match kind.as_str() {
+                "keyboard" => true,
+                "tablet" => false,
+                _ => return Err(JsValue::from_str("virtio_input: \"keyboard\" or \"tablet\"")),
+            };
+            let core = self.core.borrow();
+            let core = core.as_ref().unwrap();
+            let d = core.virtio_input_setup(keyboard).map_err(|e| JsValue::from_str(&e))?;
+            core.virtio_input.set(Some((d, keyboard)));
         }
         // virtio-blk (virtio_blk: its image; virtio_blk_readonly)
         if let Some(image) = image("virtio_blk") {
