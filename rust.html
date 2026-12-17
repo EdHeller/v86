@@ -10,6 +10,7 @@
     and the buttons on to it, and puts what it draws on the screen.
     Query: ?bzimage=images/buildroot-bzimage68.bin&cmdline=...&fda=...&hda=...&hdb=...&cdrom=...&memory=128 (MB)
     &serial=1 (the console on COM1) &net=0 (no network card; with it, HTTP to port 80 goes through fetch)
+    &doh=cloudflare-dns.com (DNS over HTTPS through that server; else static answers)
     &relay=wss://... (every frame of the card through a WebSocket relay instead, as src/browser/network.js)
 -->
 <style>
@@ -59,6 +60,7 @@ async function start()
         cmdline: query.get("cmdline") ?? ((query.get("serial") ? "console=ttyS0 " : "") + "tsc=reliable mitigations=off random.trust_cpu=on"),
         net: query.get("net") !== "0",
         net_relay: !!query.get("relay"),
+        doh_server: query.get("doh") || undefined,
     });
     if(query.get("relay")) connect_relay(query.get("relay"));
     window.machine = machine;

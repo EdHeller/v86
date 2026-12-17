@@ -15,8 +15,12 @@ use wasm_bindgen_futures::JsFuture;
 const ROUTER_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x01, 0x02, 0x03];
 const ROUTER_IP: [u8; 4] = [192, 168, 86, 1];
 const VM_IP: [u8; 4] = [192, 168, 86, 100];
-/// src/rust/net.rs net_handle: no reply (the frame is not the services')
+/// src/rust/net.rs net_handle: no reply (the frame is not the services'); a DNS question for DNS over HTTPS
 const NET_NONE: i32 = 0;
+const NET_DOH: i32 = -2;
+/// src/browser/fake_network.js DEFAULT_DOH_SERVER
+const DEFAULT_DOH_SERVER: &str = "cloudflare-dns.com";
+const UDP_HEADER_SIZE: usize = 8;
 /// src/rust/net_tcp.rs's events (src/browser/fake_network.js TCP_EVENT_*)
 const TCP_EVENT_FRAME: i32 = 0;
 const TCP_EVENT_NEW: i32 = 1;
@@ -29,6 +33,8 @@ pub(crate) struct Network {
     pub present: bool,
     /// every frame to the page (a relay outside), none to the services
     relay: bool,
+    /// DNS over HTTPS: the server's URL for questions
+    doh_url: String,
     /// frames for the guest, delivered after the slice; frames from the guest for the page
     pub to_guest: Vec<Vec<u8>>,
     pub to_page: Vec<Vec<u8>>,
@@ -193,6 +199,43 @@ async fn dispatch_fetch(wire: Wire, request: Request, body: Vec<u8>) {
     }
 }
 
+/// The question to the DoH server, its answer to the guest from the router's port 53 (src/browser/fake_network.js
+/// handle_fake_dns_doh); no answer when the server does not
+async fn dns_over_https(wire: Wire, url: String, frame: Vec<u8>, question: Vec<u8>) {
+    let result: Result<(), JsValue> = async {
+        let init = Object::new();
+        Reflect::set(&init, &"method".into(), &"POST".into())?;
+        Reflect::set(&init, &"headers".into(), &Array::of1(&Array::of2(&"content-type".into(), &"application/dns-message".into())))?;
+        Reflect::set(&init, &"body".into(), &Uint8Array::from(&question[..]))?;
+        let fetch: Function = get(&js_sys::global(), "fetch").dyn_into()?;
+        let response = JsFuture::from(fetch.call2(&JsValue::NULL, &url.as_str().into(), &init)?.dyn_into::<Promise>()?).await?;
+        let array_buffer: Function = get(&response, "arrayBuffer").dyn_into()?;
+        let answer = Uint8Array::new(&JsFuture::from(array_buffer.call0(&response)?.dyn_into::<Promise>()?).await?).to_vec();
+        let input = [&frame[..], &answer[..]].concat();
+        let at = call(&wire.exports, "net_input", &[num(input.len() as f64)]).as_f64().unwrap_or(0.0) as u32;
+        Uint8Array::new_with_byte_offset_and_length(&wire.memory.buffer(), at, input.len() as u32).copy_from(&input);
+        let length = call(&wire.exports, "net_udp_reply", &[num(0.0), num(frame.len() as f64), num(53.0)]).as_f64().unwrap_or(0.0) as u32;
+        if length > 0 {
+            let out = call(&wire.exports, "net_output", &[]).as_f64().unwrap_or(0.0) as u32;
+            let reply = Uint8Array::new_with_byte_offset_and_length(&wire.memory.buffer(), out, length).to_vec();
+            deliver(&wire.exports, &wire.memory, &reply);
+        }
+        Ok(())
+    }.await;
+    if let Err(e) = result {
+        web_log(&format!("DNS over HTTPS failed: {}\n{:?}", url, e));
+    }
+}
+
+/// A frame onto the wire to the card (src/ne2k.js receive: its filter, ring and interrupt are the core's)
+fn deliver(exports: &Object, memory: &WebAssembly::Memory, frame: &[u8]) {
+    let at = call(exports, "ne2k_scratch", &[num(frame.len() as f64)]).as_f64().unwrap_or(0.0) as u32;
+    Uint8Array::new_with_byte_offset_and_length(&memory.buffer(), at, frame.len() as u32).copy_from(frame);
+    if super::truthy(&call(exports, "ne2k_filter", &[num(frame.len() as f64)])) {
+        call(exports, "ne2k_store", &[num(frame.len() as f64)]);
+    }
+}
+
 fn web_log(text: &str) {
     let console = get(&js_sys::global(), "console");
     if let Ok(warn) = get(&console, "warn").dyn_into::<Function>() {
@@ -204,16 +247,19 @@ impl Core {
     fn int(&self, name: &str, args: &[JsValue]) -> u32 { self.call(name, args).as_f64().unwrap_or(0.0) as u32 }
 
     /// The card (src/ne2k.js: port 0x300, PCI 00:05.0, a MAC address 00:22:15:xx:xx:xx) and the services' settings
-    pub(crate) fn net_setup(&self, relay: bool) {
+    pub(crate) fn net_setup(&self, relay: bool, doh_server: Option<String>) {
         let random = || (js_sys::Math::random() * 255.0) as u32;
         let mac_low = 0x15u32 << 24 | random() << 16 | random() << 8 | random();
         self.call("ne2k_add", &[num(0x300 as f64), num((0x05 << 3) as f64), num(0x0022 as f64), num(mac_low as f64)]);
         let be = |b: &[u8]| b.iter().fold(0u32, |a, &x| a << 8 | x as u32) as f64;
         self.call("net_configure", &[num(0.0), num(be(&ROUTER_MAC[..4])), num(be(&ROUTER_MAC[4..])), num(be(&ROUTER_IP)),
-            num(be(&VM_IP)), JsValue::from_bool(true), JsValue::from_bool(true), num(0.0)]);
+            num(be(&VM_IP)), JsValue::from_bool(true), JsValue::from_bool(doh_server.is_none()), num(0.0)]);
         let mut network = self.network.borrow_mut();
         network.present = true;
         network.relay = relay;
+        // (a host as src/browser/fake_network.js takes it; or the URL itself)
+        let server = doh_server.filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_DOH_SERVER.to_string());
+        network.doh_url = if server.contains("://") { server } else { format!("https://{}/dns-query", server) };
     }
 
     /// A frame the card sent (the ne2k_send import)
@@ -233,6 +279,15 @@ impl Core {
         }
         else if result == NET_NONE {
             self.network.borrow_mut().to_page.push(frame);
+        }
+        else if result == NET_DOH {
+            // (the UDP payload: after the IPv4 header and the UDP header, as far as the IPv4 length goes)
+            let ihl = (frame[ETH_HEADER_SIZE] & 0x0F) as usize * 4;
+            let ip_length = u16::from_be_bytes([frame[ETH_HEADER_SIZE + 2], frame[ETH_HEADER_SIZE + 3]]) as usize;
+            let ip_end = ETH_HEADER_SIZE + ip_length.min(frame.len() - ETH_HEADER_SIZE);
+            let question = frame[(ETH_HEADER_SIZE + ihl + UDP_HEADER_SIZE).min(ip_end)..ip_end].to_vec();
+            let wire = Wire { exports: self.exports.clone(), memory: self.memory.clone(), id: 0 };
+            wasm_bindgen_futures::spawn_local(dns_over_https(wire, self.network.borrow().doh_url.clone(), frame, question));
         }
     }
 
@@ -271,14 +326,8 @@ impl Core {
         }
     }
 
-    /// A frame onto the wire to the card (src/ne2k.js receive: its filter, ring and interrupt are the core's)
-    pub(crate) fn net_deliver(&self, frame: &[u8]) {
-        let at = self.int("ne2k_scratch", &[num(frame.len() as f64)]);
-        Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), at, frame.len() as u32).copy_from(frame);
-        if super::truthy(&self.call("ne2k_filter", &[num(frame.len() as f64)])) {
-            self.call("ne2k_store", &[num(frame.len() as f64)]);
-        }
-    }
+    /// A frame onto the wire to the card
+    pub(crate) fn net_deliver(&self, frame: &[u8]) { deliver(&self.exports, &self.memory, frame); }
 }
 
 #[wasm_bindgen]

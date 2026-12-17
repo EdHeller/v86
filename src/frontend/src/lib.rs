@@ -352,9 +352,10 @@ impl Machine {
         self.core.borrow().as_ref().unwrap().ide_setup(image("hda"), image("hdb"), image("cdrom"));
         // the network card (net: true), its frames answered by the core's network services; or (net_relay: true)
         // all of them to the page, for a relay (src/browser/network.js: ethernet over a WebSocket)
+        // (doh_server: DNS over HTTPS through that server, else static DNS answers)
         let relay = get(config, "net_relay").as_bool() == Some(true);
         if get(config, "net").as_bool() == Some(true) || relay {
-            self.core.borrow().as_ref().unwrap().net_setup(relay);
+            self.core.borrow().as_ref().unwrap().net_setup(relay, get(config, "doh_server").as_string());
         }
         // the VGA (src/vga.js VGAScreen): its planar memory and register ports, the SVGA memory
         self.call("vga_legacy_init", &[]);
