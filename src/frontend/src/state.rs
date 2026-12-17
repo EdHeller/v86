@@ -11,7 +11,7 @@ use js_sys::Uint8Array;
 use wasm_bindgen::prelude::*;
 
 const MAGIC: &[u8; 4] = b"v86r";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const PAGE: usize = 4096;
 const WASM_PAGE: u32 = 65536;
 
@@ -127,6 +127,7 @@ impl Machine {
                 }
             }
         }
+        w.option_pages(core.virtio_blk_image().as_deref());
         w.pages(&Uint8Array::new(&core.memory.buffer()).to_vec());
         Some(Uint8Array::from(&w.0[..]))
     }
@@ -165,6 +166,7 @@ impl Machine {
         for _ in 0..4 {
             images.push(r.option_pages()?);
         }
+        let virtio_blk = r.option_pages()?;
         let memory = r.pages_vec()?;
         if r.at != state.len() {
             return Err("the state has bytes after its end".into());
@@ -190,6 +192,9 @@ impl Machine {
                     drive.image = image;
                 }
             }
+        }
+        if let Some(image) = virtio_blk {
+            core.set_virtio_blk_image(image);
         }
         core.network.borrow_mut().reset();
         // (the table's modules are the old machine's)

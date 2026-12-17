@@ -387,6 +387,11 @@ impl Machine {
         if get(config, "virtio_console").as_bool() == Some(true) {
             self.core.borrow().as_ref().unwrap().virtio_console_setup().map_err(|e| JsValue::from_str(&e))?;
         }
+        // virtio-blk (virtio_blk: its image; virtio_blk_readonly)
+        if let Some(image) = image("virtio_blk") {
+            let readonly = get(config, "virtio_blk_readonly").as_bool() == Some(true);
+            self.core.borrow().as_ref().unwrap().virtio_blk_setup(image, readonly).map_err(|e| JsValue::from_str(&e))?;
+        }
         if get(config, "virtio_rng").as_bool() == Some(true) {
             self.core.borrow().as_ref().unwrap().virtio_rng_setup().map_err(|e| JsValue::from_str(&e))?;
         }
@@ -594,7 +599,14 @@ fn imports(shared: &Shared) -> (Object, Vec<JsValue>) {
             }
         }).into_js_value());
     }
-    add("virtio_blk_io", Closure::<dyn Fn(i32, i32, i32, f64, i32)>::new(|_, _, _, _, _| {}).into_js_value());
+    {
+        let shared = shared.clone();
+        add("virtio_blk_io", Closure::<dyn Fn(i32, i32, i32, f64, i32)>::new(move |device, id, write, offset, length| {
+            if let Some(core) = shared.borrow().as_ref() {
+                core.virtio_blk_io(device, id, write != 0, offset, length);
+            }
+        }).into_js_value());
+    }
     {
         let shared = shared.clone();
         add("virtio_model_event", Closure::<dyn Fn(i32, i32, u32, i32)>::new(move |device, kind, data, length| {

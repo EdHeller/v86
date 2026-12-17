@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The Rust front end's virtio devices (src/frontend/src/virtio.rs, the core's transport and models): virtio-console,
 // buildroot writes to /dev/hvc0 and the front end gets it (take_console), text sent to the port (console_send) is what
-// head reads from it (as tests/devices/virtio_console.js); virtio-rng is the kernel's hardware RNG and gives bytes. Needs build/frontend/v86_front.js and build/v86.wasm.
+// head reads from it (as tests/devices/virtio_console.js); virtio-rng is the kernel's hardware RNG and gives bytes;
+// virtio-blk is /dev/vda, read and written (the image changes). Needs build/frontend/v86_front.js and build/v86.wasm.
 import fs from "node:fs";
 import timers from "node:timers";
 import url from "node:url";
@@ -16,6 +17,7 @@ const machine = await front.Machine.create(fs.readFileSync(ROOT + (process.env.C
     disable_jit: process.env.JIT === "0",
     virtio_console: true,
     virtio_rng: true,
+    virtio_blk: (() => { const image = new Uint8Array(1 << 20); image.set(new TextEncoder().encode("v86vblk!")); return image; })(),
 });
 
 let serial = "", hvc = "", stage = 0, sent_at = 0;
@@ -56,6 +58,15 @@ while(Date.now() - t0 < 120000)
         const bytes = serial.match(/\n([0-9a-f]{64})\r?\n/)[1];
         if(!/virtio_rng/.test(serial) || /^(00)+$/.test(bytes)) break;
         console.log("ok: virtio-rng is the hardware RNG, 32 bytes: " + bytes);
+        stage = 5;
+        serial = "";
+        machine.serial_send(new TextEncoder().encode("head -c 8 /dev/vda; echo; echo -n written | dd of=/dev/vda bs=512 seek=2 conv=notrunc,fsync 2>/dev/null; echo w$?\n"));
+    }
+    else if(stage === 5 && /w0\r?\n~% $/.test(serial))
+    {
+        const written = new TextDecoder().decode(machine.virtio_blk_image().subarray(1024, 1031));
+        if(!/v86vblk!/.test(serial) || written !== "written") break;
+        console.log("ok: virtio-blk /dev/vda read (v86vblk!) and written (the image has \"written\" at 1024)");
         process.exit(0);
     }
     if(wait > 0) await new Promise(r => setTimeout(r, Math.min(wait, 10)));

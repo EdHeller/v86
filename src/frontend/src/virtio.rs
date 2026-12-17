@@ -4,7 +4,7 @@
 // I/O BAR each: common configuration, notifications, ISR, device-specific configuration), the transport's fields
 // filled in, a reset (a 0 written to the device status) and the device-specific configuration's fields.
 // Devices: virtio-console (src/virtio_console.js: four ports, port 0 the console), virtio-rng, virtio-net (the
-// network's card instead of the NE2000: src/frontend/src/net.rs).
+// network's card instead of the NE2000: src/frontend/src/net.rs), virtio-blk (its image here).
 
 use super::{num, Core, Machine};
 use js_sys::{Int32Array, Uint8Array};
@@ -36,6 +36,11 @@ const FIELDS: u32 = DEVICE_FIELDS + QUEUE_FIELDS * 16;
 /// js::virtio_event's kinds
 const EVENT_RESET: i32 = 1;
 
+/// src/virtio_blk.js
+const SECTOR: u64 = 512;
+const BLK_QUEUE_SIZE: u32 = 256;
+const BLK_ID_BYTES: u32 = 20;
+
 /// The common configuration's bytes (src/virtio.js create_common_capability)
 const COMMON_BYTES: u32 = 56;
 
@@ -44,6 +49,7 @@ pub(crate) enum Kind {
     Console { ports: u32, cols: u32, rows: u32 },
     Rng,
     Net { mac: [u8; 6], mtu: u32 },
+    Blk { image: Vec<u8>, sectors: u64 },
 }
 
 pub(crate) struct Device {
@@ -88,6 +94,14 @@ impl Device {
                 _ => 0,
             },
             Kind::Rng => 0,
+            // capacity (two dwords), size_max, seg_max, the geometry (none), blk_size
+            Kind::Blk { sectors, .. } => match field {
+                0 => sectors as u32 as i32,
+                1 => (sectors >> 32) as i32,
+                3 => BLK_QUEUE_SIZE as i32 - 2,
+                7 => SECTOR as i32,
+                _ => 0,
+            },
             // the MAC, status (link up), the queue pairs, the MTU
             Kind::Net { mac, mtu } => match field {
                 0..=5 => mac[field] as i32,
@@ -340,6 +354,70 @@ impl Core {
         Ok(())
     }
 
+    /// virtio-blk as src/virtio_blk.js makes it (00:0e.0, ports 0xF800..., one queue of 256), its model the core's
+    /// and its image here
+    pub(crate) fn virtio_blk_setup(&self, image: Vec<u8>, readonly: bool) -> Result<(), String> {
+        let sectors = image.len() as u64 / SECTOR;
+        // VIRTIO_BLK_F_SEG_MAX, _BLK_SIZE, _FLUSH (and _RO)
+        let mut features = vec![2, 6, 9, VIRTIO_F_VERSION_1];
+        if readonly {
+            features.push(5);
+        }
+        let d = self.virtio_add(Options {
+            pci_id: 0x0E << 3,
+            device_id: 0x1042,
+            subsystem_device_id: 2,
+            ports: [0xF800, 0xF900, 0xF700, 0xF600],
+            features,
+            queues: vec![(BLK_QUEUE_SIZE, 0)],
+            notify_handlers: 1,
+            single_handler: true,
+            devcfg: Some(vec![4, 4, 4, 4, 2, 1, 1, 4]),
+        }, Kind::Blk { image, sectors })?;
+        self.call("virtio_blk_attach", &[num(d as f64), num(sectors as f64), JsValue::from_bool(readonly)]);
+        // (an empty ID)
+        let at = self.call("virtio_blk_id", &[num(d as f64)]).as_f64().unwrap_or(0.0) as u32;
+        Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), at, BLK_ID_BYTES).fill(0, 0, BLK_ID_BYTES);
+        Ok(())
+    }
+
+    /// From the core's virtio-blk: read or write `length` bytes of the image at `offset` for request `id` (at once)
+    pub(crate) fn virtio_blk_io(&self, d: i32, id: i32, write: bool, offset: f64, length: i32) {
+        let status = {
+            let mut devices = self.virtio.borrow_mut();
+            match devices.iter_mut().find(|x| x.core == d).map(|x| &mut x.kind) {
+                Some(Kind::Blk { image, .. }) => {
+                    let (start, length) = (offset as usize, length.max(0) as usize);
+                    let at = self.call("virtio_blk_buffer", &[num(id as f64)]).as_f64().unwrap_or(0.0) as u32;
+                    let view = Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), at, length as u32);
+                    match image.get_mut(start..start + length) {
+                        Some(part) if write => { view.copy_to(part); 0 },
+                        Some(part) => { view.copy_from(part); 0 },
+                        None => 1,
+                    }
+                },
+                _ => 1,
+            }
+        };
+        self.call("virtio_blk_done", &[num(id as f64), num(status as f64)]);
+    }
+
+    /// virtio-blk's image (for a state, and the page)
+    pub(crate) fn virtio_blk_image(&self) -> Option<Vec<u8>> {
+        self.virtio.borrow().iter().find_map(|x| match &x.kind { Kind::Blk { image, .. } => Some(image.clone()), _ => None })
+    }
+
+    pub(crate) fn set_virtio_blk_image(&self, new: Vec<u8>) {
+        for device in self.virtio.borrow_mut().iter_mut() {
+            if let Kind::Blk { image, .. } = &mut device.kind {
+                if image.len() == new.len() {
+                    *image = new;
+                    return;
+                }
+            }
+        }
+    }
+
     fn console(&self) -> Option<i32> {
         self.virtio.borrow().iter().find(|x| matches!(x.kind, Kind::Console { .. })).map(|x| x.core)
     }
@@ -347,6 +425,11 @@ impl Core {
 
 #[wasm_bindgen]
 impl Machine {
+    /// virtio-blk's image as it is now (undefined without one)
+    pub fn virtio_blk_image(&self) -> Option<Uint8Array> {
+        self.core.borrow().as_ref().unwrap().virtio_blk_image().map(|i| Uint8Array::from(&i[..]))
+    }
+
     /// What the guest wrote to a virtio-console port since the last call (/dev/hvc0 is port 0)
     pub fn take_console(&self, port: u32) -> Vec<u8> {
         let core = self.core.borrow();
