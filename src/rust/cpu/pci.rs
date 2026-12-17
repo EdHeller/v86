@@ -106,6 +106,19 @@ pub unsafe fn pci_add_ide_function(has_primary: bool, has_secondary: bool, bus_m
     }
 }
 
+/// The NE2000 card's function as src/ne2k.js registers it (ne2k_add)
+pub unsafe fn pci_add_ne2k_function(port: i32, bdf: i32) {
+    let mut space = [0u8; 64];
+    space[..12].copy_from_slice(&[0xec, 0x10, 0x29, 0x80, 0x03, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02]);
+    space[0x10..0x14].copy_from_slice(&(port as u32 & 0xFFFF | 1).to_le_bytes());
+    space[0x2C..0x30].copy_from_slice(&[0xf4, 0x1a, 0x00, 0x11]);
+    space[0x32] = 0xb8;
+    space[0x33] = 0xfe;
+    space[0x3D] = 0x01;
+    add_plain_function(bdf as usize & 0xFF, &space);
+    pci_set_bar(bdf, 0, 32, false);
+}
+
 /// The i440FX's own functions (src/pci.js registers them as its devices 0 and 8): 00:00.0 the 82441FX PMC host
 /// bridge, with PAM0 0x10 (the BIOS at 0xF0000 readable from RAM: SeaBIOS's make_bios_writable_intel), and 00:01.0 the
 /// 82371SB PIIX3 ISA bridge

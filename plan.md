@@ -1017,3 +1017,4 @@ Progress (branch `Vibe-Claude-rust-only`):
   hard disk to C:\> in 9.6 s, DIR, a file written and read back. Checked: all wasm builds, buildroot (2.0 s), suites
   passed (107/1 known, 15659/15659, api, devices, VGA modes), all five front-end tests.
   Next: network (ne2k / virtio-net and the core's network stack, a WebSocket/fetch relay from the front end).
+- 2026-12-17: Rust front end network: core ne2k_add + pci_add_ne2k_function; src/frontend/src/net.rs routes NE2000 frames through the core's net services (DHCP, ARP, ICMP); truthy() fix for bool core exports; tests/frontend/net.mjs (udhcpc lease, ping 2/2). All builds, buildroot 1.8 s, suites pass. Next: TCP via fetch/WebSocket relay.

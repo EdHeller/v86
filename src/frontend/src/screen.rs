@@ -216,7 +216,7 @@ impl Machine {
         let now = super::microtick();
         if now >= self.display.next_vblank {
             self.display.next_vblank = now + VBLANK_MS;
-            if self.call("vga_vertical_retrace", &[]).as_bool() == Some(true) {
+            if super::truthy(&self.call("vga_vertical_retrace", &[])) {
                 self.update_layers();
             }
         }
@@ -250,7 +250,7 @@ impl Machine {
                 else if kind == 2 {
                     self.display.graphical = true;
                     self.set_size_graphical(a[0], a[1], a[2], a[3]);
-                    if self.call("vga_vertical_retrace", &[]).as_bool() == Some(true) {
+                    if super::truthy(&self.call("vga_vertical_retrace", &[])) {
                         self.update_layers();
                     }
                     self.update_layers();

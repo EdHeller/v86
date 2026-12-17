@@ -16,6 +16,7 @@ use wasm_bindgen::JsCast;
 mod floppy;
 mod ide;
 mod input;
+mod net;
 mod screen;
 
 /// src/const.js WASM_TABLE_SIZE and WASM_TABLE_OFFSET: the JIT's modules go into the table from the offset
@@ -45,6 +46,8 @@ struct Core {
     floppies: RefCell<[Vec<u8>; 2]>,
     /// the IDE drives (src/frontend/src/ide.rs), by channel and drive
     ide_drives: RefCell<[[ide::Drive; 2]; 2]>,
+    /// the network card's frames (src/frontend/src/net.rs)
+    network: RefCell<net::Network>,
 }
 
 impl Core {
@@ -88,6 +91,9 @@ fn call(exports: &Object, name: &str, args: &[JsValue]) -> JsValue {
 }
 
 fn num(v: f64) -> JsValue { JsValue::from_f64(v) }
+
+/// A core export's bool (wasm returns it as the number 0 or 1)
+pub(crate) fn truthy(v: &JsValue) -> bool { v.as_f64().map_or(v.as_bool() == Some(true), |n| n != 0.0) }
 
 /// performance.now(), or Date.now() where there is no performance
 pub(crate) fn microtick() -> f64 {
@@ -162,7 +168,8 @@ impl Machine {
         *shared.borrow_mut() = Some(Core { exports: exports.clone(), memory, table, jit_imports,
             bios: bytes("bios"), vga_bios: bytes("vga_bios"),
             floppies: RefCell::new([Vec::new(), Vec::new()]),
-            ide_drives: RefCell::new(Default::default()) });
+            ide_drives: RefCell::new(Default::default()),
+            network: RefCell::new(Default::default()) });
 
         let mut machine = Machine { core: shared, _imports: closures, serial: Vec::new(), display: screen::Display::new(), keys_down: Vec::new(), mouse_pending: false,
             typing: Default::default(), next_key: 0.0 };
@@ -177,6 +184,7 @@ impl Machine {
         self.drain_serial();
         self.sync_screen();
         self.flush_mouse();
+        self.deliver_net();
         if self.type_next() {
             // (back soon for the next key)
             return t.min(TYPING_INTERVAL_MS);
@@ -342,6 +350,10 @@ impl Machine {
         self.core.borrow().as_ref().unwrap().floppy_setup([image("fda"), image("fdb")]);
         // the IDE controller: hda and hdb, a CD-ROM drive with cdrom
         self.core.borrow().as_ref().unwrap().ide_setup(image("hda"), image("hdb"), image("cdrom"));
+        // the network card (net: true), its frames answered by the core's network services
+        if get(config, "net").as_bool() == Some(true) {
+            self.core.borrow().as_ref().unwrap().net_setup();
+        }
         // the VGA (src/vga.js VGAScreen): its planar memory and register ports, the SVGA memory
         self.call("vga_legacy_init", &[]);
         self.call("vga_regs_init", &[]);
@@ -546,8 +558,22 @@ fn imports(shared: &Shared) -> (Object, Vec<JsValue>) {
     add("virtio_config", Closure::<dyn Fn(i32, i32, i32, i32, i32) -> i32>::new(|_, _, _, _, _| 0).into_js_value());
     add("virtio_event", Closure::<dyn Fn(i32, i32, i32)>::new(|_, _, _| {}).into_js_value());
     add("usb_transaction", Closure::<dyn Fn(i32, i32, i32, i32, u32, i32) -> i32>::new(|_, _, _, _, _, _| -1).into_js_value());
-    add("net_tcp_event", Closure::<dyn Fn(i32, i32, i32, u32, i32)>::new(|_, _, _, _, _| {}).into_js_value());
-    add("ne2k_send", Closure::<dyn Fn(u32, i32)>::new(|_, _| {}).into_js_value());
+    {
+        let shared = shared.clone();
+        add("net_tcp_event", Closure::<dyn Fn(i32, i32, i32, u32, i32)>::new(move |_adapter, _conn, kind, data, length| {
+            if let Some(core) = shared.borrow().as_ref() {
+                core.net_tcp_event(kind, data, length);
+            }
+        }).into_js_value());
+    }
+    {
+        let shared = shared.clone();
+        add("ne2k_send", Closure::<dyn Fn(u32, i32)>::new(move |data, length| {
+            if let Some(core) = shared.borrow().as_ref() {
+                core.net_send(data, length);
+            }
+        }).into_js_value());
+    }
 
     (env, keep)
 }

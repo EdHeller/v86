@@ -89,6 +89,28 @@ pub unsafe fn ne2k_init(port: i32, pci_id: i32) {
     n.present = 1;
 }
 
+/// The card as src/ne2k.js makes it, for a host without src/ne2k.js (the Rust front end, src/frontend): its
+/// registers at their reset values, the MAC address (mac_high: its first 2 bytes, mac_low: the other 4) in the PROM
+/// with the 0x57 signature, its PCI function (10ec:8029, the ports in BAR0)
+#[no_mangle]
+pub unsafe fn ne2k_add(port: i32, pci_id: i32, mac_high: u32, mac_low: u32) {
+    ne2k_init(port, pci_id);
+    let n = ne2k();
+    (n.isr, n.imr, n.cr, n.dcfg, n.rcnt, n.tcnt, n.tpsr, n.rsar) = (0, 0, 1, 0, 0, 0, 0, 0);
+    (n.pstart, n.curpg, n.boundary, n.pstop, n.rxcr, n.txcr, n.tsr) = (START_PAGE, 0, 0, STOP_PAGE, 0, 0, 1);
+    let mac = ((mac_high as u64 & 0xFFFF) << 32 | mac_low as u64).to_be_bytes();
+    n.mac.copy_from_slice(&mac[2..]);
+    for i in 0..6 {
+        n.memory[i << 1] = n.mac[i];
+        n.memory[i << 1 | 1] = n.mac[i];
+    }
+    // the PROM signature 0x57 0x57, doubled as the MAC address
+    for i in 28..32 {
+        n.memory[i] = 0x57;
+    }
+    super::pci::pci_add_ne2k_function(port, pci_id);
+}
+
 impl Ne2k {
     fn page(&self) -> i32 { self.cr >> 6 & 3 }
 

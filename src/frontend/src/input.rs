@@ -150,7 +150,7 @@ impl Machine {
 
     /// The mouse moved (pixels; y up is positive, as src/browser/mouse.js sends it)
     pub fn mouse_move(&mut self, dx: f64, dy: f64) {
-        self.mouse_pending = self.call("ps2_mouse_send_delta", &[num(dx), num(dy)]).as_bool() == Some(true);
+        self.mouse_pending = super::truthy(&self.call("ps2_mouse_send_delta", &[num(dx), num(dy)]));
     }
 
     /// The mouse buttons' state
@@ -178,7 +178,7 @@ impl Machine {
     /// The rest of a large movement, which the controller sends in parts (src/ps2.js schedule_flush)
     pub(crate) fn flush_mouse(&mut self) {
         if self.mouse_pending {
-            self.mouse_pending = self.call("ps2_mouse_flush", &[]).as_bool() == Some(true);
+            self.mouse_pending = super::truthy(&self.call("ps2_mouse_flush", &[]));
         }
     }
 }
