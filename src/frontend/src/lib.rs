@@ -560,9 +560,9 @@ fn imports(shared: &Shared) -> (Object, Vec<JsValue>) {
     add("usb_transaction", Closure::<dyn Fn(i32, i32, i32, i32, u32, i32) -> i32>::new(|_, _, _, _, _, _| -1).into_js_value());
     {
         let shared = shared.clone();
-        add("net_tcp_event", Closure::<dyn Fn(i32, i32, i32, u32, i32)>::new(move |_adapter, _conn, kind, data, length| {
+        add("net_tcp_event", Closure::<dyn Fn(i32, i32, i32, u32, i32)>::new(move |_adapter, id, kind, data, length| {
             if let Some(core) = shared.borrow().as_ref() {
-                core.net_tcp_event(kind, data, length);
+                core.net_tcp_event(id, kind, data, length);
             }
         }).into_js_value());
     }

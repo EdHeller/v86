@@ -4,9 +4,12 @@
 // answer (TCP, other hosts) is kept for the page (take_net_frames), which can relay it; net_receive puts a frame
 // from outside on the wire.
 
-use super::{num, Core, Machine};
-use js_sys::Uint8Array;
+use super::{call, get, num, Core, Machine};
+use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array, WebAssembly};
+use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::JsFuture;
 
 /// src/browser/fetch_network.js's defaults: the router's MAC and IPv4 address, the guest's
 const ROUTER_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x01, 0x02, 0x03];
@@ -14,8 +17,12 @@ const ROUTER_IP: [u8; 4] = [192, 168, 86, 1];
 const VM_IP: [u8; 4] = [192, 168, 86, 100];
 /// src/rust/net.rs net_handle: no reply (the frame is not the services')
 const NET_NONE: i32 = 0;
-/// src/rust/net_tcp.rs's events: a frame for the guest
+/// src/rust/net_tcp.rs's events (src/browser/fake_network.js TCP_EVENT_*)
 const TCP_EVENT_FRAME: i32 = 0;
+const TCP_EVENT_NEW: i32 = 1;
+const TCP_EVENT_DATA: i32 = 4;
+const TCP_EVENT_RELEASE: i32 = 7;
+const ETH_HEADER_SIZE: usize = 14;
 
 #[derive(Default)]
 pub(crate) struct Network {
@@ -23,6 +30,172 @@ pub(crate) struct Network {
     /// frames for the guest, delivered after the slice; frames from the guest for the page
     pub to_guest: Vec<Vec<u8>>,
     pub to_page: Vec<Vec<u8>>,
+    /// the guest's HTTP connections to port 80, by the core's handle (src/browser/fetch_network.js)
+    http: HashMap<i32, Http>,
+}
+
+/// An HTTP request on its way in: the bytes so far; once the head is read, the request waiting for the rest of its body
+#[derive(Default)]
+struct Http {
+    buffer: Vec<u8>,
+    request: Option<Request>,
+}
+
+struct Request {
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    content_length: usize,
+}
+
+/// What a connection's reply needs of the core, outside the slice (the core's exports and memory)
+#[derive(Clone)]
+struct Wire {
+    exports: Object,
+    memory: WebAssembly::Memory,
+    id: i32,
+}
+
+impl Wire {
+    fn write(&self, data: &[u8]) {
+        let at = call(&self.exports, "net_input", &[num(data.len() as f64)]).as_f64().unwrap_or(0.0) as u32;
+        Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), at, data.len() as u32).copy_from(data);
+        call(&self.exports, "net_tcp_write", &[num(self.id as f64), num(data.len() as f64), JsValue::from_bool(true)]);
+    }
+
+    fn close(&self) { call(&self.exports, "net_tcp_close", &[num(self.id as f64)]); }
+
+    fn respond_text_and_close(&self, status: u16, status_text: &str, body: &str) {
+        let head = format!("HTTP/1.1 {} {}\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            status, status_text, body.len());
+        self.write(&[head.as_bytes(), body.as_bytes()].concat());
+        self.close();
+    }
+}
+
+/// src/browser/fetch_network.js parse_http_header
+fn parse_header(line: &str) -> Option<(String, String)> {
+    let (key, value) = line.split_once(':')?;
+    let value = value.trim();
+    let key_ok = !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    let value_ok = !value.is_empty() && value.bytes().all(|b| (0x20..=0x7E).contains(&b));
+    (key_ok && value_ok).then(|| (key.to_string(), value.to_string()))
+}
+
+/// The page's origin is https: (a request to http: would be mixed content)
+fn page_is_https() -> bool {
+    let location = get(&js_sys::global(), "location");
+    !location.is_undefined() && get(&location, "protocol").as_string().as_deref() == Some("https:")
+}
+
+impl Http {
+    /// More of the request; Err: the request is not valid (the 400 reply's text)
+    fn take(&mut self, data: &[u8]) -> Result<Option<Request>, String> {
+        self.buffer.extend_from_slice(data);
+        if self.request.is_none() {
+            let sep = match self.buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                Some(sep) => sep,
+                None => return Ok(None),
+            };
+            let head = String::from_utf8_lossy(&self.buffer[..sep]).into_owned();
+            self.buffer.drain(..sep + 4);
+            let mut lines = head.split("\r\n");
+            let first: Vec<&str> = lines.next().unwrap_or("").split(' ').collect();
+            let (method, target) = (first[0].to_string(), first.get(1).copied().unwrap_or("/"));
+            let (mut scheme, mut host, mut path) = match target.split_once("://") {
+                Some((scheme, rest)) if scheme == "http" || scheme == "https" => {
+                    let (host, path) = rest.find('/').map_or((rest, "/"), |i| (&rest[..i], &rest[i..]));
+                    (scheme.to_string(), host.to_string(), path.to_string())
+                },
+                _ => ("http".to_string(), "host".to_string(), target.to_string()),
+            };
+            let mut headers = vec![];
+            for line in lines {
+                match parse_header(line) {
+                    Some((key, value)) if key.eq_ignore_ascii_case("host") => host = value,
+                    Some(header) => headers.push(header),
+                    None => return Err(format!("Invalid header in request: {}", line)),
+                }
+            }
+            if scheme == "http" && page_is_https() {
+                scheme = "https".to_string();
+            }
+            // N.external: the page's own host's port N
+            if let Some(port) = host.strip_suffix(".external") {
+                match port.parse::<u16>() {
+                    Ok(port) if port > 0 => {
+                        scheme = "http".to_string();
+                        host = format!("localhost:{}", port);
+                    },
+                    _ => return Err(format!("Unknown port for localhost: {}://{}{}", scheme, host, path)),
+                }
+            }
+            if path.is_empty() {
+                path = "/".to_string();
+            }
+            let has_body = method.eq_ignore_ascii_case("put") || method.eq_ignore_ascii_case("post");
+            let content_length = if has_body {
+                headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.parse().ok()).unwrap_or(0)
+            }
+            else {
+                0
+            };
+            self.request = Some(Request { method, url: format!("{}://{}{}", scheme, host, path), headers, content_length });
+        }
+        let want = self.request.as_ref().unwrap().content_length;
+        if self.buffer.len() < want {
+            return Ok(None);
+        }
+        Ok(self.request.take())
+    }
+}
+
+/// The request through the page's fetch, its response to the guest (src/browser/fetch_network.js dispatch_fetch)
+async fn dispatch_fetch(wire: Wire, request: Request, body: Vec<u8>) {
+    let result: Result<(), JsValue> = async {
+        let init = Object::new();
+        Reflect::set(&init, &"method".into(), &request.method.as_str().into())?;
+        let headers: Array = request.headers.iter()
+            .filter(|(k, _)| !["connection", "keep-alive"].contains(&k.to_ascii_lowercase().as_str()))
+            .map(|(k, v)| Array::of2(&k.into(), &v.into())).collect();
+        Reflect::set(&init, &"headers".into(), &headers)?;
+        if request.content_length > 0 || !body.is_empty() && request.method.eq_ignore_ascii_case("post") {
+            Reflect::set(&init, &"body".into(), &Uint8Array::from(&body[..]))?;
+        }
+        let fetch: Function = get(&js_sys::global(), "fetch").dyn_into()?;
+        let response = JsFuture::from(fetch.call2(&JsValue::NULL, &request.url.as_str().into(), &init)?.dyn_into::<Promise>()?).await?;
+        let mut head = format!("HTTP/1.1 {} {}", get(&response, "status").as_f64().unwrap_or(0.0),
+            get(&response, "statusText").as_string().unwrap_or_default());
+        if let Some(entries) = js_sys::try_iter(&get(&response, "headers"))? {
+            for entry in entries {
+                let entry: Array = entry?.dyn_into()?;
+                let key = entry.get(0).as_string().unwrap_or_default();
+                if !["content-encoding", "keep-alive", "content-length", "transfer-encoding", "connection"].contains(&key.as_str()) {
+                    head += &format!("\r\n{}: {}", key, entry.get(1).as_string().unwrap_or_default());
+                }
+            }
+        }
+        head += &format!("\r\nx-was-fetch-redirected: {}\r\nx-fetch-resp-url: {}\r\nconnection: close\r\n\r\n",
+            super::truthy(&get(&response, "redirected")), get(&response, "url").as_string().unwrap_or_default());
+        let array_buffer: Function = get(&response, "arrayBuffer").dyn_into()?;
+        let data = JsFuture::from(array_buffer.call0(&response)?.dyn_into::<Promise>()?).await?;
+        wire.write(head.as_bytes());
+        wire.write(&Uint8Array::new(&data).to_vec());
+        wire.close();
+        Ok(())
+    }.await;
+    if let Err(e) = result {
+        let message = Reflect::get(&e, &"message".into()).ok().and_then(|m| m.as_string()).unwrap_or_else(|| format!("{:?}", e));
+        web_log(&format!("Fetch Failed: {}\n{}", request.url, message));
+        wire.respond_text_and_close(502, "Fetch Error", &format!("Fetch {} failed:\n\n{}", request.url, message));
+    }
+}
+
+fn web_log(text: &str) {
+    let console = get(&js_sys::global(), "console");
+    if let Ok(warn) = get(&console, "warn").dyn_into::<Function>() {
+        let _ = warn.call1(&console, &text.into());
+    }
 }
 
 impl Core {
@@ -55,12 +228,38 @@ impl Core {
         }
     }
 
-    /// The core's TCP (src/rust/net_tcp.rs) has something for a connection: its frames go to the guest; the
-    /// connections themselves are not served yet (as src/browser/fake_network.js without a handler)
-    pub(crate) fn net_tcp_event(&self, kind: i32, data: u32, length: i32) {
-        if kind == TCP_EVENT_FRAME {
-            let frame = Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), data, length.max(0) as u32).to_vec();
-            self.network.borrow_mut().to_guest.push(frame);
+    /// The core's TCP (src/rust/net_tcp.rs) has something for a connection: its frames go to the guest; a
+    /// connection to port 80 is HTTP, relayed through the page's fetch (src/browser/fetch_network.js), others are
+    /// refused (no handler: the core resets them)
+    pub(crate) fn net_tcp_event(&self, id: i32, kind: i32, data: u32, length: i32) {
+        let bytes = || Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), data, length.max(0) as u32).to_vec();
+        match kind {
+            TCP_EVENT_FRAME => self.network.borrow_mut().to_guest.push(bytes()),
+            TCP_EVENT_NEW => {
+                let syn = bytes();
+                let tcp = ETH_HEADER_SIZE + (syn.get(ETH_HEADER_SIZE).copied().unwrap_or(0) & 0x0F) as usize * 4;
+                let dport = syn.get(tcp + 2..tcp + 4).map_or(0, |p| u16::from_be_bytes([p[0], p[1]]));
+                if dport == 80 {
+                    self.network.borrow_mut().http.insert(id, Http::default());
+                    self.call("net_tcp_accept", &[num(id as f64), JsValue::from_bool(false), num(0.0), num(0.0)]);
+                }
+            },
+            TCP_EVENT_DATA => {
+                let result = match self.network.borrow_mut().http.get_mut(&id) {
+                    Some(http) => http.take(&bytes()).map(|r| r.map(|r| (r, std::mem::take(&mut http.buffer)))),
+                    None => return,
+                };
+                let wire = Wire { exports: self.exports.clone(), memory: self.memory.clone(), id };
+                match result {
+                    Ok(Some((request, body))) => wasm_bindgen_futures::spawn_local(dispatch_fetch(wire, request, body)),
+                    Ok(None) => {},
+                    Err(text) => wire.respond_text_and_close(400, "Bad Request", &text),
+                }
+            },
+            TCP_EVENT_RELEASE => {
+                self.network.borrow_mut().http.remove(&id);
+            },
+            _ => {},
         }
     }
 
