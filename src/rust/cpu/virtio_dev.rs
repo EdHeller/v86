@@ -236,3 +236,47 @@ pub unsafe fn virtio_scratch(length: u32) -> u32 {
 
 #[allow(static_mut_refs)]
 pub unsafe fn scratch() -> *const u8 { SCRATCH.as_ptr() }
+
+// A model on the host that answers each request at once (the Rust front end's virtio-9p, src/frontend): it takes a
+// request of a queue (its readable bytes), replies to it (its writable buffers, the used ring, the interrupt), and asks
+// to be notified again (VirtQueue.notify_me_after).
+static mut HOST_CHAIN: Option<(usize, usize, Chain)> = None;
+static mut HOST_REQUEST: Vec<u8> = Vec::new();
+
+/// The next request of queue `i`: the length of its readable bytes (at virtio_host_request), -1 when there is none
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub unsafe fn virtio_host_pop(d: i32, i: i32) -> i32 {
+    let (d, i) = (d as usize, i as usize);
+    if !has_request(d, i) {
+        return -1;
+    }
+    let mut c = pop(d, i);
+    HOST_REQUEST.clear();
+    HOST_REQUEST.resize(c.length_readable as usize, 0);
+    c.read(&mut HOST_REQUEST);
+    HOST_CHAIN = Some((d, i, c));
+    HOST_REQUEST.len() as i32
+}
+
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub unsafe fn virtio_host_request() -> u32 { HOST_REQUEST.as_ptr() as u32 }
+
+/// The reply to the request virtio_host_pop took: `length` bytes at `data`
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub unsafe fn virtio_host_reply(data: *const u8, length: u32) {
+    if let Some((d, i, mut c)) = HOST_CHAIN.take() {
+        c.write(std::slice::from_raw_parts(data, length as usize));
+        push(d, i, &c);
+        flush(d, i);
+    }
+}
+
+/// The driver to notify after `skipped` more requests of queue `i`
+#[no_mangle]
+pub unsafe fn virtio_host_notify_me_after(d: i32, i: i32, skipped: i32) {
+    let q = qf(d as usize, i as usize);
+    super::virtio::virtio_notify_me_after(q[Q_USED] as u32, q[Q_AVAIL] as u32, q[Q_SIZE], skipped);
+}

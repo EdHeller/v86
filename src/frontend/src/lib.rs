@@ -14,6 +14,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
 mod floppy;
+mod fs9p;
 mod ide;
 mod input;
 mod net;
@@ -53,6 +54,8 @@ struct Core {
     /// the virtio devices (src/frontend/src/virtio.rs) and the virtio-console ports' output
     virtio: RefCell<Vec<virtio::Device>>,
     console_output: RefCell<Vec<Vec<u8>>>,
+    /// the 9p filesystem (src/frontend/src/fs9p.rs)
+    fs9p: RefCell<Option<fs9p::Fs>>,
     /// the JIT's modules compiling now (a state is saved and restored without any: src/frontend/src/state.rs)
     jit_in_flight: std::cell::Cell<u32>,
     /// build/v86.wasm's hash (a state is for the core it was saved from)
@@ -154,6 +157,8 @@ impl Machine {
     /// The core from its bytes (build/v86.wasm), set up from `config`: { memory_size (bytes), bios, vga_bios,
     /// bzimage, initrd (Uint8Arrays), cmdline (string), disable_jit }
     pub async fn create(core_bytes: Uint8Array, config: JsValue) -> Result<Machine, JsValue> {
+        // (a panic's message to the console: a trap of the core shows what it was)
+        std::panic::set_hook(Box::new(|info| console_error(&format!("v86 front end: {}", info))));
         let shared: Shared = Rc::new(RefCell::new(None));
         let (env, closures) = imports(&shared);
         let table = WebAssembly::Table::new(&{
@@ -192,7 +197,7 @@ impl Machine {
             floppies: RefCell::new([Vec::new(), Vec::new()]),
             ide_drives: RefCell::new(Default::default()),
             network: RefCell::new(Default::default()),
-            virtio: Default::default(), console_output: Default::default(),
+            virtio: Default::default(), console_output: Default::default(), fs9p: Default::default(),
             jit_in_flight: Default::default(), core_hash: state::hash(&core_bytes.to_vec()) });
 
         let mut machine = Machine { core: shared, _imports: closures, serial: Vec::new(), display: screen::Display::new(), keys_down: Vec::new(), mouse_pending: false,
@@ -391,6 +396,10 @@ impl Machine {
         if let Some(image) = image("virtio_blk") {
             let readonly = get(config, "virtio_blk_readonly").as_bool() == Some(true);
             self.core.borrow().as_ref().unwrap().virtio_blk_setup(image, readonly).map_err(|e| JsValue::from_str(&e))?;
+        }
+        // the 9p filesystem (filesystem: true)
+        if get(config, "filesystem").as_bool() == Some(true) {
+            self.core.borrow().as_ref().unwrap().fs9p_setup().map_err(|e| JsValue::from_str(&e))?;
         }
         if get(config, "virtio_rng").as_bool() == Some(true) {
             self.core.borrow().as_ref().unwrap().virtio_rng_setup().map_err(|e| JsValue::from_str(&e))?;

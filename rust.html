@@ -10,7 +10,7 @@
     and the buttons on to it, and puts what it draws on the screen.
     Query: ?bzimage=images/buildroot-bzimage68.bin&cmdline=...&fda=...&hda=...&hdb=...&cdrom=...&memory=128 (MB)
     &serial=1 (the console on COM1) &net=0 (no network card; with it, HTTP to port 80 goes through fetch)
-    &net_device=virtio (virtio-net instead of the NE2000) &virtio_console=1 &virtio_rng=1 &virtio_blk=image
+    &net_device=virtio (virtio-net instead of the NE2000) &virtio_console=1 &virtio_rng=1 &virtio_blk=image &filesystem=0 (no 9p filesystem: the guest's /mnt)
     &doh=cloudflare-dns.com (DNS over HTTPS through that server; else static answers)
     &relay=wss://... (every frame of the card through a WebSocket relay instead, as src/browser/network.js)
 -->
@@ -35,6 +35,8 @@
     <button id="save" disabled>Save state</button>
     <button id="restore" disabled>Restore state</button>
     <input id="restore_file" type="file" hidden>
+    <button id="send_file" disabled>Send file to /mnt</button>
+    <input id="send_file_input" type="file" multiple hidden>
     <span id="status">Not started</span>
 </div>
 <div id="screen" tabindex="0"><pre id="text"></pre><canvas id="canvas"></canvas></div>
@@ -62,6 +64,7 @@ async function start()
         hdb: await bytes(query.get("hdb")),
         cdrom: await bytes(query.get("cdrom")),
         virtio_blk: await bytes(query.get("virtio_blk")),
+        filesystem: query.get("filesystem") !== "0",
         cmdline: query.get("cmdline") ?? ((query.get("serial") ? "console=ttyS0 " : "") + "tsc=reliable mitigations=off random.trust_cpu=on"),
         net: query.get("net") !== "0",
         net_relay: !!query.get("relay"),
@@ -72,7 +75,7 @@ async function start()
     });
     if(query.get("relay")) connect_relay(query.get("relay"));
     window.machine = machine;
-    for(const id of ["pause", "reset", "ctrl_alt_del", "save", "restore"]) $(id).disabled = false;
+    for(const id of ["pause", "reset", "ctrl_alt_del", "save", "restore", "send_file"]) $(id).disabled = false;
     $("screen").focus();
     resume();
     requestAnimationFrame(draw);
@@ -169,6 +172,15 @@ $("save").onclick = async () => {
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 };
 $("restore").onclick = () => $("restore_file").click();
+$("send_file").onclick = () => $("send_file_input").click();
+$("send_file_input").onchange = async () => {
+    for(const file of $("send_file_input").files)
+    {
+        machine.create_file("/" + file.name, new Uint8Array(await file.arrayBuffer()));
+    }
+    $("status").textContent = `Sent ${$("send_file_input").files.length} file(s) to /mnt`;
+    $("send_file_input").value = "";
+};
 $("restore_file").onchange = async () => {
     const file = $("restore_file").files[0];
     $("restore_file").value = "";

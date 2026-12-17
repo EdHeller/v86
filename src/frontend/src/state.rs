@@ -11,7 +11,7 @@ use js_sys::Uint8Array;
 use wasm_bindgen::prelude::*;
 
 const MAGIC: &[u8; 4] = b"v86r";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const PAGE: usize = 4096;
 const WASM_PAGE: u32 = 65536;
 
@@ -128,6 +128,16 @@ impl Machine {
             }
         }
         w.option_pages(core.virtio_blk_image().as_deref());
+        // the 9p files' contents (their inodes are in the core's memory)
+        {
+            let fs = core.fs9p.borrow();
+            let files: Vec<(&u64, &Vec<u8>)> = fs.as_ref().map_or(vec![], |f| f.data.iter().collect());
+            w.u32(files.len() as u32);
+            for (id, data) in files {
+                w.u64(*id);
+                w.pages(data);
+            }
+        }
         w.pages(&Uint8Array::new(&core.memory.buffer()).to_vec());
         Some(Uint8Array::from(&w.0[..]))
     }
@@ -167,6 +177,11 @@ impl Machine {
             images.push(r.option_pages()?);
         }
         let virtio_blk = r.option_pages()?;
+        let mut files = std::collections::HashMap::new();
+        for _ in 0..r.u32()? {
+            let id = r.u64()?;
+            files.insert(id, r.pages_vec()?);
+        }
         let memory = r.pages_vec()?;
         if r.at != state.len() {
             return Err("the state has bytes after its end".into());
@@ -195,6 +210,9 @@ impl Machine {
         }
         if let Some(image) = virtio_blk {
             core.set_virtio_blk_image(image);
+        }
+        if let Some(fs) = core.fs9p.borrow_mut().as_mut() {
+            fs.data = files;
         }
         core.network.borrow_mut().reset();
         // (the table's modules are the old machine's)

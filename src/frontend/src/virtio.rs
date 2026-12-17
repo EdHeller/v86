@@ -4,7 +4,8 @@
 // I/O BAR each: common configuration, notifications, ISR, device-specific configuration), the transport's fields
 // filled in, a reset (a 0 written to the device status) and the device-specific configuration's fields.
 // Devices: virtio-console (src/virtio_console.js: four ports, port 0 the console), virtio-rng, virtio-net (the
-// network's card instead of the NE2000: src/frontend/src/net.rs), virtio-blk (its image here).
+// network's card instead of the NE2000: src/frontend/src/net.rs), virtio-blk (its image here), virtio-9p
+// (src/frontend/src/fs9p.rs).
 
 use super::{num, Core, Machine};
 use js_sys::{Int32Array, Uint8Array};
@@ -34,6 +35,7 @@ const DEVICE_FIELDS: u32 = 32;
 const QUEUE_FIELDS: u32 = 10;
 const FIELDS: u32 = DEVICE_FIELDS + QUEUE_FIELDS * 16;
 /// js::virtio_event's kinds
+const EVENT_NOTIFY: i32 = 0;
 const EVENT_RESET: i32 = 1;
 
 /// src/virtio_blk.js
@@ -50,6 +52,8 @@ pub(crate) enum Kind {
     Rng,
     Net { mac: [u8; 6], mtu: u32 },
     Blk { image: Vec<u8>, sectors: u64 },
+    /// virtio-9p (src/frontend/src/fs9p.rs): its mount tag
+    P9 { tag: Vec<u8> },
 }
 
 pub(crate) struct Device {
@@ -59,25 +63,25 @@ pub(crate) struct Device {
     /// the device-specific configuration's fields' sizes in bytes
     devcfg: Vec<u32>,
     /// each queue's size and notification offset
-    queues: Vec<(u32, u32)>,
+    pub queues: Vec<(u32, u32)>,
     features: [u32; 4],
 }
 
 /// What src/virtio.js's VirtIO takes for a device with I/O BARs
-struct Options {
-    pci_id: u32,
-    device_id: u16,
-    subsystem_device_id: u16,
+pub(crate) struct Options {
+    pub pci_id: u32,
+    pub device_id: u16,
+    pub subsystem_device_id: u16,
     /// the I/O ports of the common configuration, the notifications, the ISR, the device-specific configuration
-    ports: [u32; 4],
-    features: Vec<u32>,
+    pub ports: [u32; 4],
+    pub features: Vec<u32>,
     /// the queues' sizes and notification offsets
-    queues: Vec<(u32, u32)>,
-    notify_handlers: u32,
+    pub queues: Vec<(u32, u32)>,
+    pub notify_handlers: u32,
     /// every queue notifies at the same address
-    single_handler: bool,
+    pub single_handler: bool,
     /// the device-specific configuration's fields (None: no such capability)
-    devcfg: Option<Vec<u32>>,
+    pub devcfg: Option<Vec<u32>>,
 }
 
 /// A BAR's size for `bytes`: a power of two, at least 16
@@ -94,6 +98,8 @@ impl Device {
                 _ => 0,
             },
             Kind::Rng => 0,
+            // the tag's length, its bytes
+            Kind::P9 { ref tag } => if field == 0 { tag.len() as i32 } else { tag.get(field - 1).copied().unwrap_or(0) as i32 },
             // capacity (two dwords), size_max, seg_max, the geometry (none), blk_size
             Kind::Blk { sectors, .. } => match field {
                 0 => sectors as u32 as i32,
@@ -120,7 +126,7 @@ impl Core {
     }
 
     /// A device as src/virtio.js's VirtIO makes one: its function's configuration space, the transport's fields, a reset
-    fn virtio_add(&self, o: Options, kind: Kind) -> Result<i32, String> {
+    pub(crate) fn virtio_add(&self, o: Options, kind: Kind) -> Result<i32, String> {
         let d = self.call("virtio_pci_new", &[]).as_f64().unwrap_or(-1.0) as i32;
         if d < 0 {
             return Err("the core's virtio transport has no room for another device".into());
@@ -219,11 +225,18 @@ impl Core {
     /// The core's transport: a reset (the driver wrote 0 to the status); notifications and DRIVER_OK are the core's
     /// models'
     pub(crate) fn virtio_event(&self, d: i32, kind: i32, _value: i32) {
+        let is_9p = matches!(self.virtio.borrow().iter().find(|x| x.core == d).map(|x| &x.kind), Some(Kind::P9 { .. }));
         if kind == EVENT_RESET {
+            if is_9p {
+                self.fs9p_reset();
+            }
             let devices = self.virtio.borrow();
             if let Some(device) = devices.iter().find(|x| x.core == d) {
                 self.virtio_reset(device);
             }
+        }
+        else if kind == EVENT_NOTIFY && is_9p {
+            self.fs9p_notify();
         }
     }
 
