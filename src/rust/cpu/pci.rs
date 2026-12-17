@@ -106,6 +106,22 @@ pub unsafe fn pci_add_ide_function(has_primary: bool, has_secondary: bool, bus_m
     }
 }
 
+/// A function from its whole configuration space (256 bytes at `space`), its configuration writes the core's; its
+/// BARs are set with pci_set_bar (for a host without src/pci.js's register_device: the Rust front end's virtio devices)
+#[no_mangle]
+pub unsafe fn pci_add_function(bdf: i32, space: *const u8) {
+    let bdf = bdf as usize & 0xFF;
+    let bytes = std::slice::from_raw_parts(space, 256);
+    for (i, word) in bytes.chunks(4).enumerate() {
+        pci().spaces[bdf][i] = i32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+    }
+    pci().flags[bdf] = 1;
+    for nr in 0..6 {
+        pci_set_bar(bdf as i32, nr, 0, false);
+    }
+    pci_set_rom(bdf as i32, 0, 0);
+}
+
 /// The NE2000 card's function as src/ne2k.js registers it (ne2k_add)
 pub unsafe fn pci_add_ne2k_function(port: i32, bdf: i32) {
     let mut space = [0u8; 64];

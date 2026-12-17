@@ -19,6 +19,7 @@ mod input;
 mod net;
 mod screen;
 mod state;
+mod virtio;
 
 /// src/const.js WASM_TABLE_SIZE and WASM_TABLE_OFFSET: the JIT's modules go into the table from the offset
 const WASM_TABLE_SIZE: u32 = 12000;
@@ -49,6 +50,9 @@ struct Core {
     ide_drives: RefCell<[[ide::Drive; 2]; 2]>,
     /// the network card's frames (src/frontend/src/net.rs)
     network: RefCell<net::Network>,
+    /// the virtio devices (src/frontend/src/virtio.rs) and the virtio-console ports' output
+    virtio: RefCell<Vec<virtio::Device>>,
+    console_output: RefCell<Vec<Vec<u8>>>,
     /// the JIT's modules compiling now (a state is saved and restored without any: src/frontend/src/state.rs)
     jit_in_flight: std::cell::Cell<u32>,
     /// build/v86.wasm's hash (a state is for the core it was saved from)
@@ -188,6 +192,7 @@ impl Machine {
             floppies: RefCell::new([Vec::new(), Vec::new()]),
             ide_drives: RefCell::new(Default::default()),
             network: RefCell::new(Default::default()),
+            virtio: Default::default(), console_output: Default::default(),
             jit_in_flight: Default::default(), core_hash: state::hash(&core_bytes.to_vec()) });
 
         let mut machine = Machine { core: shared, _imports: closures, serial: Vec::new(), display: screen::Display::new(), keys_down: Vec::new(), mouse_pending: false,
@@ -375,6 +380,10 @@ impl Machine {
         let relay = get(config, "net_relay").as_bool() == Some(true);
         if get(config, "net").as_bool() == Some(true) || relay {
             self.core.borrow().as_ref().unwrap().net_setup(relay, get(config, "doh_server").as_string());
+        }
+        // virtio-console (virtio_console: true)
+        if get(config, "virtio_console").as_bool() == Some(true) {
+            self.core.borrow().as_ref().unwrap().virtio_console_setup().map_err(|e| JsValue::from_str(&e))?;
         }
         // the VGA (src/vga.js VGAScreen): its planar memory and register ports, the SVGA memory
         self.call("vga_legacy_init", &[]);
@@ -581,9 +590,28 @@ fn imports(shared: &Shared) -> (Object, Vec<JsValue>) {
         }).into_js_value());
     }
     add("virtio_blk_io", Closure::<dyn Fn(i32, i32, i32, f64, i32)>::new(|_, _, _, _, _| {}).into_js_value());
-    add("virtio_model_event", Closure::<dyn Fn(i32, i32, u32, i32)>::new(|_, _, _, _| {}).into_js_value());
-    add("virtio_config", Closure::<dyn Fn(i32, i32, i32, i32, i32) -> i32>::new(|_, _, _, _, _| 0).into_js_value());
-    add("virtio_event", Closure::<dyn Fn(i32, i32, i32)>::new(|_, _, _| {}).into_js_value());
+    {
+        let shared = shared.clone();
+        add("virtio_model_event", Closure::<dyn Fn(i32, i32, u32, i32)>::new(move |device, kind, data, length| {
+            if let Some(core) = shared.borrow().as_ref() {
+                core.virtio_model_event(device, kind, data, length);
+            }
+        }).into_js_value());
+    }
+    {
+        let shared = shared.clone();
+        add("virtio_config", Closure::<dyn Fn(i32, i32, i32, i32, i32) -> i32>::new(move |device, offset, size, write, value| {
+            shared.borrow().as_ref().map_or(0, |core| core.virtio_config(device, offset, size, write != 0, value))
+        }).into_js_value());
+    }
+    {
+        let shared = shared.clone();
+        add("virtio_event", Closure::<dyn Fn(i32, i32, i32)>::new(move |device, kind, value| {
+            if let Some(core) = shared.borrow().as_ref() {
+                core.virtio_event(device, kind, value);
+            }
+        }).into_js_value());
+    }
     add("usb_transaction", Closure::<dyn Fn(i32, i32, i32, i32, u32, i32) -> i32>::new(|_, _, _, _, _, _| -1).into_js_value());
     {
         let shared = shared.clone();

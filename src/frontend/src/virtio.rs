@@ -1,0 +1,289 @@
+// The virtio devices of the Rust front end. The transport is the core's (src/rust/cpu/virtio_pci.rs: the common
+// configuration, notifications, the ISR, the queues' fields) and so are the device models (src/rust/cpu/virtio_*.rs);
+// what src/virtio.js still does around them is here: the function's configuration space with its capabilities (one
+// I/O BAR each: common configuration, notifications, ISR, device-specific configuration), the transport's fields
+// filled in, a reset (a 0 written to the device status) and the device-specific configuration's fields.
+// Devices: virtio-console (src/virtio_console.js: four ports, port 0 the console).
+
+use super::{num, Core, Machine};
+use js_sys::{Int32Array, Uint8Array};
+use wasm_bindgen::prelude::*;
+
+const VIRTIO_PCI_VENDOR_ID: u16 = 0x1AF4;
+const VIRTIO_F_VERSION_1: u32 = 32;
+const VIRTIO_PCI_CAP_VENDOR: u8 = 9;
+const VIRTIO_PCI_CAP_LENGTH: usize = 16;
+const VIRTIO_PCI_CAP_PCI_CFG: u8 = 5;
+/// src/rust/cpu/virtio_pci.rs's fields (CORE_* of src/virtio.js)
+const F_DEV_FSEL: u32 = 0;
+const F_DRV_FSEL: u32 = 1;
+const F_DEV_FEAT: u32 = 2;
+const F_DRV_FEAT: u32 = 6;
+const F_FEATURES_OK: u32 = 10;
+const F_STATUS: u32 = 11;
+const F_CFG_CHANGED: u32 = 12;
+const F_CFG_GEN: u32 = 13;
+const F_QSEL: u32 = 14;
+const F_NUM_QUEUES: u32 = 16;
+const F_BDF: u32 = 17;
+const F_NOTIFY_LEN: u32 = 18;
+const F_DEVCFG_LEN: u32 = 19;
+const DEVICE_FIELDS: u32 = 32;
+const QUEUE_FIELDS: u32 = 10;
+const FIELDS: u32 = DEVICE_FIELDS + QUEUE_FIELDS * 16;
+/// js::virtio_event's kinds
+const EVENT_RESET: i32 = 1;
+
+/// The common configuration's bytes (src/virtio.js create_common_capability)
+const COMMON_BYTES: u32 = 56;
+
+/// What a device is (its model in the core) and what its configuration holds
+pub(crate) enum Kind {
+    Console { ports: u32, cols: u32, rows: u32 },
+}
+
+pub(crate) struct Device {
+    /// the core's index of its transport
+    core: i32,
+    kind: Kind,
+    /// the device-specific configuration's fields' sizes in bytes
+    devcfg: Vec<u32>,
+    /// each queue's size and notification offset
+    queues: Vec<(u32, u32)>,
+    features: [u32; 4],
+}
+
+/// What src/virtio.js's VirtIO takes for a device with I/O BARs
+struct Options {
+    pci_id: u32,
+    device_id: u16,
+    subsystem_device_id: u16,
+    /// the I/O ports of the common configuration, the notifications, the ISR, the device-specific configuration
+    ports: [u32; 4],
+    features: Vec<u32>,
+    /// the queues' sizes and notification offsets
+    queues: Vec<(u32, u32)>,
+    notify_handlers: u32,
+    devcfg: Vec<u32>,
+}
+
+/// A BAR's size for `bytes`: a power of two, at least 16
+fn bar_size(bytes: u32) -> u32 { bytes.max(16).next_power_of_two() }
+
+impl Device {
+    /// A field of the device-specific configuration
+    fn devcfg_read(&self, field: usize) -> i32 {
+        match self.kind {
+            Kind::Console { ports, cols, rows } => match field {
+                0 => cols as i32,
+                1 => rows as i32,
+                2 => ports as i32,
+                _ => 0,
+            },
+        }
+    }
+}
+
+impl Core {
+    fn fields(&self, d: i32) -> Int32Array {
+        let at = self.call("virtio_pci_fields", &[num(d as f64)]).as_f64().unwrap_or(0.0) as u32;
+        Int32Array::new_with_byte_offset_and_length(&self.memory.buffer(), at, FIELDS)
+    }
+
+    /// A device as src/virtio.js's VirtIO makes one: its function's configuration space, the transport's fields, a reset
+    fn virtio_add(&self, o: Options, kind: Kind) -> Result<i32, String> {
+        let d = self.call("virtio_pci_new", &[]).as_f64().unwrap_or(-1.0) as i32;
+        if d < 0 {
+            return Err("the core's virtio transport has no room for another device".into());
+        }
+        let mut space = [0u8; 256];
+        let [vl, vh] = VIRTIO_PCI_VENDOR_ID.to_le_bytes();
+        let [dl, dh] = o.device_id.to_le_bytes();
+        let [sl, sh] = o.subsystem_device_id.to_le_bytes();
+        // vendor, device, command (I/O, memory, bus master; no INTx disable), status (a capabilities list), revision 1,
+        // class 00 02 00 (as src/virtio.js), subsystem, the capabilities at 0x40, interrupt pin A
+        space[..12].copy_from_slice(&[vl, vh, dl, dh, 0x07, 0x05, 0x10, 0x00, 0x01, 0x00, 0x02, 0x00]);
+        space[0x2C..0x30].copy_from_slice(&[vl, vh, sl, sh]);
+        space[0x34] = 0x40;
+        space[0x3D] = 0x01;
+
+        let notify_bytes = 2 * o.notify_handlers;
+        let devcfg_bytes: u32 = o.devcfg.iter().sum();
+        // (type, BAR, its port, its bytes, extra: the notification multiplier)
+        let mut caps: Vec<(u8, u8, u32, u32, Vec<u8>)> = vec![
+            (1, 0, o.ports[0], COMMON_BYTES, vec![]),
+            (2, 1, o.ports[1], notify_bytes, 2u32.to_le_bytes().to_vec()),
+            (3, 2, o.ports[2], 1, vec![]),
+        ];
+        if !o.devcfg.is_empty() {
+            caps.push((4, 3, o.ports[3], devcfg_bytes, vec![]));
+        }
+        let mut next = 0x40usize;
+        let mut bars = vec![];
+        for (ty, bar, port, bytes, extra) in caps {
+            let at = next;
+            let len = VIRTIO_PCI_CAP_LENGTH + extra.len();
+            next = at + len;
+            let size = bar_size(bytes);
+            space[at..at + 5].copy_from_slice(&[VIRTIO_PCI_CAP_VENDOR, next as u8, len as u8, ty, bar]);
+            // offset 0 in the BAR, the whole BAR its length
+            space[at + 12..at + 16].copy_from_slice(&size.to_le_bytes());
+            space[at + 16..at + 16 + extra.len()].copy_from_slice(&extra);
+            let bar_at = 0x10 + 4 * bar as usize;
+            space[bar_at..bar_at + 4].copy_from_slice(&(port & 0xFFFE | 1).to_le_bytes());
+            bars.push((bar, size));
+        }
+        // the PCI configuration access capability ends the list
+        space[next..next + 4].copy_from_slice(&[VIRTIO_PCI_CAP_VENDOR, 0, (VIRTIO_PCI_CAP_LENGTH + 4) as u8, VIRTIO_PCI_CAP_PCI_CFG]);
+
+        // the transport's fields (src/virtio.js use_core)
+        let f = self.fields(d);
+        f.fill(0, 0, FIELDS);
+        let mut features = [0u32; 4];
+        for &bit in &o.features {
+            features[bit as usize >> 5] |= 1 << (bit & 31);
+        }
+        f.set_index(F_BDF, o.pci_id as i32);
+        f.set_index(F_NUM_QUEUES, o.queues.len() as i32);
+        f.set_index(F_NOTIFY_LEN, notify_bytes as i32);
+        f.set_index(F_DEVCFG_LEN, devcfg_bytes as i32);
+        for i in 0..4 {
+            f.set_index(F_DEV_FEAT + i, features[i as usize] as i32);
+            f.set_index(F_DRV_FEAT + i, features[i as usize] as i32);
+        }
+        let device = Device { core: d, kind, devcfg: o.devcfg, queues: o.queues, features };
+        // (the space through the core's memory)
+        let at = self.bytes_to_core(&space);
+        self.call("pci_add_function", &[num(o.pci_id as f64), num(at)]);
+        self.call("v86_free", &[num(at)]);
+        for (bar, size) in bars {
+            self.call("pci_set_bar", &[num(o.pci_id as f64), num(bar as f64), num(size as f64), JsValue::from_bool(false)]);
+        }
+        self.virtio_reset(&device);
+        self.call("virtio_pci_activate", &[num(d as f64)]);
+        self.virtio.borrow_mut().push(device);
+        Ok(d)
+    }
+
+    /// src/virtio.js VirtIO.reset: the feature selections, the driver's features (all offered), the status, the
+    /// queues (disabled, no rings, their supported sizes), the configuration's change; the interrupt lowered
+    fn virtio_reset(&self, device: &Device) {
+        let f = self.fields(device.core);
+        for i in [F_DEV_FSEL, F_DRV_FSEL, F_STATUS, F_QSEL, F_CFG_CHANGED, F_CFG_GEN] {
+            f.set_index(i, 0);
+        }
+        for i in 0..4 {
+            f.set_index(F_DRV_FEAT + i, device.features[i as usize] as i32);
+        }
+        f.set_index(F_FEATURES_OK, 1);
+        for (i, &(size, notify_offset)) in device.queues.iter().enumerate() {
+            let base = DEVICE_FIELDS + QUEUE_FIELDS * i as u32;
+            f.fill(0, base, base + QUEUE_FIELDS);
+            f.set_index(base, size as i32);
+            f.set_index(base + 1, size as i32);
+            f.set_index(base + 3, notify_offset as i32);
+        }
+        self.call("virtio_pci_lower_irq", &[num(device.core as f64)]);
+    }
+
+    /// The core's transport: a reset (the driver wrote 0 to the status); notifications and DRIVER_OK are the core's
+    /// models'
+    pub(crate) fn virtio_event(&self, d: i32, kind: i32, _value: i32) {
+        if kind == EVENT_RESET {
+            let devices = self.virtio.borrow();
+            if let Some(device) = devices.iter().find(|x| x.core == d) {
+                self.virtio_reset(device);
+            }
+        }
+    }
+
+    /// The device-specific configuration: a read of `size` bits at `offset` (a narrower one its part of the field, a
+    /// wider one the whole field), or a write (its fields are read-only here)
+    pub(crate) fn virtio_config(&self, d: i32, offset: i32, size: i32, write: bool, _value: i32) -> i32 {
+        let devices = self.virtio.borrow();
+        let device = match devices.iter().find(|x| x.core == d) {
+            Some(device) => device,
+            None => return 0,
+        };
+        let size = size & 0xFF;
+        let mut start = 0;
+        for (i, &bytes) in device.devcfg.iter().enumerate() {
+            let offset = offset as u32;
+            if offset >= start && offset < start + bytes {
+                if write {
+                    return 0;
+                }
+                let v = device.devcfg_read(i);
+                if size as u32 >= 8 * bytes {
+                    return v;
+                }
+                return v >> ((offset - start) << 3) & ((1i64 << size) - 1) as i32;
+            }
+            start += bytes;
+        }
+        if write { 0 } else if size == 32 { -1 } else { (1 << size) - 1 }
+    }
+
+    /// From a device model: a console port's output
+    pub(crate) fn virtio_model_event(&self, d: i32, kind: i32, data: u32, length: i32) {
+        let bytes = Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), data, length.max(0) as u32).to_vec();
+        let devices = self.virtio.borrow();
+        if let Some(Kind::Console { .. }) = devices.iter().find(|x| x.core == d).map(|x| &x.kind) {
+            let mut out = self.console_output.borrow_mut();
+            if let Some(port) = out.get_mut(kind as usize) {
+                port.extend_from_slice(&bytes);
+            }
+        }
+    }
+
+    /// virtio-console as src/virtio_console.js makes it (00:0c.0, ports 0xB800..., four ports), its model the core's
+    pub(crate) fn virtio_console_setup(&self) -> Result<(), String> {
+        const PORTS: u32 = 4;
+        let mut queues = vec![(16, 0), (16, 1), (16, 2), (16, 3)];
+        for _ in 1..PORTS {
+            queues.push((16, 0));
+            queues.push((8, 1));
+        }
+        let d = self.virtio_add(Options {
+            pci_id: 0x0C << 3,
+            device_id: 0x1043,
+            subsystem_device_id: 3,
+            ports: [0xB800, 0xB900, 0xB700, 0xB600],
+            // VIRTIO_CONSOLE_F_SIZE, VIRTIO_CONSOLE_F_MULTIPORT
+            features: vec![0, 1, VIRTIO_F_VERSION_1],
+            queues,
+            notify_handlers: 4,
+            devcfg: vec![2, 2, 4, 4],
+        }, Kind::Console { ports: PORTS, cols: 80, rows: 25 })?;
+        self.call("virtio_console_attach", &[num(d as f64), num(PORTS as f64)]);
+        self.call("virtio_console_set_size", &[num(d as f64), num(80.0), num(25.0)]);
+        *self.console_output.borrow_mut() = vec![Vec::new(); PORTS as usize];
+        Ok(())
+    }
+
+    fn console(&self) -> Option<i32> {
+        self.virtio.borrow().iter().find(|x| matches!(x.kind, Kind::Console { .. })).map(|x| x.core)
+    }
+}
+
+#[wasm_bindgen]
+impl Machine {
+    /// What the guest wrote to a virtio-console port since the last call (/dev/hvc0 is port 0)
+    pub fn take_console(&self, port: u32) -> Vec<u8> {
+        let core = self.core.borrow();
+        let mut out = core.as_ref().unwrap().console_output.borrow_mut();
+        out.get_mut(port as usize).map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Bytes for a virtio-console port's reader (taken when the driver has a buffer for them, else dropped, as
+    /// src/virtio_console.js)
+    pub fn console_send(&self, port: u32, bytes: &[u8]) {
+        let core = self.core.borrow();
+        let core = core.as_ref().unwrap();
+        if let Some(d) = core.console() {
+            let at = core.call("virtio_scratch", &[num(bytes.len() as f64)]).as_f64().unwrap_or(0.0) as u32;
+            Uint8Array::new_with_byte_offset_and_length(&core.memory.buffer(), at, bytes.len() as u32).copy_from(bytes);
+            core.call("virtio_console_input", &[num(d as f64), num(port as f64), num(bytes.len() as f64)]);
+        }
+    }
+}
