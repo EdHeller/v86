@@ -6,7 +6,7 @@
 //
 // Sound: the PC speaker as a square wave and the SB16's samples, played with WebAudio (unless disable_speaker).
 //
-// Not there (yet): split images, saved states of the JavaScript emulator (initial_state).
+// Not there (yet): saved states of the JavaScript emulator (initial_state).
 
 /** @const */
 const FRONT_END = "build/frontend/v86_front.js";
@@ -94,7 +94,7 @@ RustV86.prototype.load = async function(file, name, index, count)
     if(file.buffer instanceof ArrayBuffer) return new Uint8Array(file.buffer);
     if(file.buffer && typeof file.buffer.arrayBuffer === "function") return new Uint8Array(await file.buffer.arrayBuffer());
     if(!file.url) return undefined;
-    if(file.use_parts) throw new Error(name + ": images in parts are not supported by the Rust front end yet");
+    if(file.use_parts) throw new Error(name + ": images in parts are read remotely: only for hda, hdb and cdrom");
     const response = await fetch(file.url);
     if(!response.ok) throw new Error(`${file.url}: ${response.status}`);
     const total = +response.headers.get("content-length") || file.size || 0;
@@ -116,6 +116,18 @@ RustV86.prototype.load = async function(file, name, index, count)
     return bytes;
 };
 
+/**
+ * A remote image for the front end: { url, size, use_parts, fixed_chunk_size }
+ * @param {Object} file
+ * @return {!Promise<Object>}
+ */
+RustV86.prototype.remote = async function(file)
+{
+    if(file.use_parts && !file.size) throw new Error(file.url + ": an image in parts needs its size");
+    return { "url": new URL(file.url, location.href).href, "size": file.size || await this.remote_size(file.url),
+        "use_parts": !!file.use_parts, "fixed_chunk_size": file.fixed_chunk_size || 0 };
+};
+
 RustV86.prototype.init = async function()
 {
     const o = this.options;
@@ -127,10 +139,11 @@ RustV86.prototype.init = async function()
     for(const [i, name] of wanted.entries())
     {
         const file = o[name];
-        if(file.url && file.async && (name === "hda" || name === "hdb" || name === "cdrom"))
+        if(file.url && (file.async || file.use_parts) && (name === "hda" || name === "hdb" || name === "cdrom"))
         {
-            // read as the guest needs it, with range requests (src/frontend/src/ide.rs; src/buffer.js AsyncXHRBuffer)
-            files[name] = { "url": new URL(file.url, location.href).href, "size": file.size || await this.remote_size(file.url) };
+            // read as the guest needs it, with range requests or the files of its parts (src/frontend/src/ide.rs;
+            // src/buffer.js AsyncXHRBuffer, AsyncXHRPartfileBuffer)
+            files[name] = await this.remote(file);
             continue;
         }
         files[name] = await this.load(file, name, i, wanted.length + 1);
@@ -534,10 +547,9 @@ for(const [drive, name] of ["fda", "fdb"].entries())
 RustV86.prototype.eject_cdrom = function() { if(this.machine) this.machine["eject_cdrom"](); };
 RustV86.prototype.set_cdrom = async function(file)
 {
-    if(file.url && file.async)
+    if(file.url && (file.async || file.use_parts))
     {
-        const url = new URL(file.url, location.href).href;
-        await this.machine["set_cdrom"]({ "url": url, "size": file.size || await this.remote_size(file.url) });
+        await this.machine["set_cdrom"](await this.remote(file));
         return;
     }
     const bytes = await this.load(file, "cdrom", 0, 1);

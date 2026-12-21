@@ -220,16 +220,7 @@ impl Machine {
         let mut ide_images = Vec::new();
         for name in ["hda", "hdb", "cdrom"] {
             let v = get(&config, name);
-            ide_images.push(if v.is_undefined() || v.is_null() {
-                None
-            }
-            else if let Some(url) = get(&v, "url").as_string() {
-                let size = get(&v, "size").as_f64().ok_or_else(|| JsValue::from_str(&format!("{}: a url needs its size", name)))?;
-                Some(ide::remote_image(url, size as u64).await?)
-            }
-            else {
-                Some(ide::Image::Bytes(Uint8Array::new(&v).to_vec()))
-            });
+            ide_images.push(if v.is_undefined() || v.is_null() { None } else { Some(ide::image_from_config(&machine.core, name, &v).await?) });
         }
         machine.setup(&config, ide_images)?;
         Ok(machine)
@@ -305,16 +296,10 @@ impl Machine {
     /// The disk in floppy drive 0 or 1, written to as the guest wrote it, or undefined when it is empty
     pub fn floppy_disk(&self, drive: usize) -> Option<Vec<u8>> { self.core.borrow().as_ref().unwrap().disk(drive & 1) }
 
-    /// Another CD into the CD-ROM drive at run time (src/browser/starter.js set_cdrom): bytes, or { url, size } read
-    /// as the guest needs it
+    /// Another CD into the CD-ROM drive at run time (src/browser/starter.js set_cdrom): bytes, or { url, size,
+    /// use_parts, fixed_chunk_size } read as the guest needs it
     pub async fn set_cdrom(&self, image: JsValue) -> Result<(), JsValue> {
-        let image = if let Some(url) = get(&image, "url").as_string() {
-            let size = get(&image, "size").as_f64().ok_or_else(|| JsValue::from_str("cdrom: a url needs its size"))?;
-            ide::remote_image(url, size as u64).await?
-        }
-        else {
-            ide::Image::Bytes(Uint8Array::new(&image).to_vec())
-        };
+        let image = ide::image_from_config(&self.core, "cdrom", &image).await?;
         self.core.borrow().as_ref().unwrap().cdrom_set(image);
         Ok(())
     }

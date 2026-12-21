@@ -3,6 +3,8 @@
 // images (kept here: hard disk images and CD-ROMs) and the core's reads and writes of them.
 // An image is its bytes, or (config { url, size }: src/buffer.js AsyncXHRBuffer) fetched as the guest reads it, in
 // HTTP range requests of 256-byte blocks that are kept; the guest's writes stay in those blocks (and in a state).
+// With use_parts (src/buffer.js AsyncXHRPartfileBuffer) the image is files of its parts instead: name-start-end.ext
+// for the range read, or with fixed_chunk_size the chunks that hold it (.zst: compressed, the core decompresses).
 
 use super::{console_error, get, num, Core, Shared};
 use js_sys::{Float64Array, Function, Int32Array, Object, Promise, Reflect, Uint8Array};
@@ -57,6 +59,38 @@ pub(crate) struct Remote {
     pub blocks: HashMap<u64, Vec<u8>>,
     /// the blocks the guest wrote (kept in a state; a fetch doesn't replace them)
     pub written: HashSet<u64>,
+    /// files of its parts instead of range requests
+    pub parts: Option<Parts>,
+}
+
+/// A split image's files: basename + "start-end" + extension (src/buffer.js AsyncXHRPartfileBuffer)
+#[derive(Clone)]
+pub(crate) struct Parts {
+    basename: String,
+    extension: String,
+    /// the parts' size: those holding a read are fetched whole (else the read's range is)
+    chunk: Option<u64>,
+    zstd: bool,
+}
+
+impl Parts {
+    pub(crate) fn new(url: &str, chunk: Option<u64>) -> Parts {
+        // the extension: the last one, with .zst the one before it too (image.img.zst)
+        let name_start = url.rfind('/').map_or(0, |i| i + 1);
+        let name = &url[name_start..];
+        let ext_len = match name.strip_suffix(".zst").and_then(|n| n.rfind('.')) {
+            Some(dot) => name.len() - dot,
+            None => name.rfind('.').map_or(0, |dot| name.len() - dot),
+        };
+        let (basename, extension) = url.split_at(url.len() - ext_len);
+        let mut basename = basename.to_string();
+        if !basename.ends_with('/') {
+            basename.push('-');
+        }
+        Parts { zstd: extension.ends_with(".zst"), basename, extension: extension.to_string(), chunk }
+    }
+
+    fn url(&self, start: u64, end: u64) -> String { format!("{}{}-{}{}", self.basename, start, end, self.extension) }
 }
 
 impl Image {
@@ -143,15 +177,74 @@ pub(crate) async fn fetch_range(url: &str, start: u64, end: u64) -> Result<Vec<u
     Ok(bytes)
 }
 
-/// A remote image (config { url, size }) with its first blocks (the MBR, for the geometry) fetched
-pub(crate) async fn remote_image(url: String, size: u64) -> Result<Image, JsValue> {
-    let mut remote = Remote { url, size, blocks: HashMap::new(), written: HashSet::new() };
+/// The whole file at `url`
+async fn fetch_all(url: &str) -> Result<Vec<u8>, JsValue> {
+    let fetch: Function = get(&js_sys::global(), "fetch").dyn_into()?;
+    let response = JsFuture::from(fetch.call1(&JsValue::NULL, &url.into())?.dyn_into::<Promise>()?).await?;
+    let status = get(&response, "status").as_f64().unwrap_or(0.0) as u32;
+    if status != 200 {
+        return Err(format!("{} {}", url, status).into());
+    }
+    let array_buffer: Function = get(&response, "arrayBuffer").dyn_into()?;
+    Ok(Uint8Array::new(&JsFuture::from(array_buffer.call0(&response)?.dyn_into::<Promise>()?).await?).to_vec())
+}
+
+/// At least `[start, end)` of a remote image (start a multiple of BLOCK_SIZE): where what came starts, and its bytes.
+/// Range requests, or the parts' files (whole chunks, decompressed by the core's zstd when they are .zst)
+async fn fetch_span(shared: &Shared, url: &str, parts: Option<&Parts>, size: u64, start: u64, end: u64) -> Result<(u64, Vec<u8>), JsValue> {
+    let Some(parts) = parts else { return Ok((start, fetch_range(url, start, end).await?)) };
+    let Some(chunk) = parts.chunk else {
+        let bytes = fetch_all(&parts.url(start, end)).await?;
+        return Ok((start, bytes));
+    };
+    let first = start / chunk * chunk;
+    let mut out = Vec::new();
+    let mut at = first;
+    while at < end {
+        let mut bytes = fetch_all(&parts.url(at, at + chunk)).await?;
+        if parts.zstd {
+            let guard = shared.borrow();
+            let core = guard.as_ref().ok_or_else(|| JsValue::from_str("no machine"))?;
+            bytes = core.zstd_decompress(chunk as usize, &bytes);
+        }
+        bytes.resize(chunk as usize, 0);
+        out.extend_from_slice(&bytes);
+        at += chunk;
+    }
+    out.truncate((size.max(first) - first) as usize);
+    Ok((first, out))
+}
+
+/// A remote image (config { url, size, use_parts, fixed_chunk_size }) with its first blocks (the MBR, for the
+/// geometry) fetched
+pub(crate) async fn remote_image(shared: &Shared, url: String, size: u64, parts: Option<Parts>) -> Result<Image, JsValue> {
+    let mut remote = Remote { url, size, blocks: HashMap::new(), written: HashSet::new(), parts };
     let end = size.min(2 * BLOCK_SIZE);
     if end > 0 {
-        let bytes = fetch_range(&remote.url, 0, end).await?;
-        remote.insert(0, &bytes);
+        let fetched = fetch_span(shared, &remote.url, remote.parts.as_ref(), size, 0, end).await;
+        match fetched {
+            Ok((first, bytes)) => remote.insert(first / BLOCK_SIZE, &bytes),
+            // (a split image's first part need not exist as a range of its own: read later)
+            Err(e) if remote.parts.is_some() => console_error(&format!("v86 front end: {:?}", e)),
+            Err(e) => return Err(e),
+        }
     }
     Ok(Image::Remote(remote))
+}
+
+/// The image of a config entry: bytes (a Uint8Array), or { url, size, use_parts, fixed_chunk_size } read remotely
+pub(crate) async fn image_from_config(shared: &Shared, name: &str, v: &JsValue) -> Result<Image, JsValue> {
+    let Some(url) = get(v, "url").as_string() else { return Ok(Image::Bytes(Uint8Array::new(v).to_vec())) };
+    let size = get(v, "size").as_f64().ok_or_else(|| JsValue::from_str(&format!("{}: a url needs its size", name)))? as u64;
+    let parts = get(v, "use_parts").as_bool().unwrap_or(false).then(|| {
+        Parts::new(&url, get(v, "fixed_chunk_size").as_f64().filter(|&c| c > 0.0).map(|c| c as u64))
+    });
+    if let Some(Parts { chunk: Some(chunk), .. }) = &parts {
+        if chunk % BLOCK_SIZE != 0 {
+            return Err(format!("{}: fixed_chunk_size {} is not a multiple of {}", name, chunk, BLOCK_SIZE).into());
+        }
+    }
+    remote_image(shared, url, size, parts).await
 }
 
 /// The core asks for `length` bytes of the image at `start` (read `id`) (src/ide.js core_read): from the bytes, or
@@ -180,16 +273,16 @@ pub(crate) fn read(shared: &Shared, channel: i32, drive: i32, id: i32, start: f6
                 // the blocks from the first missing one to the last missing one, in one request
                 let blocks: Vec<u64> = (start / BLOCK_SIZE..end.div_ceil(BLOCK_SIZE)).filter(|b| !remote.blocks.contains_key(b)).collect();
                 let (first, last) = (blocks[0], *blocks.last().unwrap());
-                (remote.url.clone(), first, ((last + 1) * BLOCK_SIZE).min(remote.size), start, end)
+                (remote.url.clone(), remote.parts.clone(), remote.size, first, ((last + 1) * BLOCK_SIZE).min(remote.size), start, end)
             },
         }
     };
     let shared = shared.clone();
     wasm_bindgen_futures::spawn_local(async move {
-        let (url, first, fetch_end, start, end) = missing;
+        let (url, parts, size, first, fetch_end, start, end) = missing;
         let mut bytes = Err(JsValue::NULL);
         for _ in 0..FETCH_TRIES {
-            bytes = fetch_range(&url, first * BLOCK_SIZE, fetch_end).await;
+            bytes = fetch_span(&shared, &url, parts.as_ref(), size, first * BLOCK_SIZE, fetch_end).await;
             if bytes.is_ok() {
                 break;
             }
@@ -204,7 +297,7 @@ pub(crate) fn read(shared: &Shared, channel: i32, drive: i32, id: i32, start: f6
                 return;
             }
             match &bytes {
-                Ok(bytes) => remote.insert(first, bytes),
+                Ok((at, bytes)) => remote.insert(at / BLOCK_SIZE, bytes),
                 Err(e) => console_error(&format!("v86 front end: reading {} failed: {:?}", url, e)),
             }
             // (after a failed fetch: zeros for what is missing)
@@ -325,6 +418,20 @@ impl Core {
         let base = self.ide_int("get_ide_addr", &[num(1.0)]);
         let iface = Int32Array::new_with_byte_offset_and_length(&self.memory.buffer(), base, 11);
         (iface, self.ide_int("ide_drive_fields", &[num(1.0), num(0.0)]))
+    }
+
+    /// `src` decompressed by the core's zstd (src/rust/zstd.rs; src/browser/starter.js zstd_decompress)
+    pub(crate) fn zstd_decompress(&self, size: usize, src: &[u8]) -> Vec<u8> {
+        let ctx = self.call("zstd_create_ctx", &[num(src.len() as f64)]);
+        let at = self.ide_int("zstd_get_src_ptr", &[ctx.clone()]);
+        Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), at, src.len() as u32).copy_from(src);
+        let ptr = self.call("zstd_read", &[ctx.clone(), num(size as f64)]);
+        let p = ptr.as_f64().unwrap_or(0.0) as u32;
+        let mut out = vec![0; size];
+        Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), p, size as u32).copy_to(&mut out);
+        self.call("zstd_read_free", &[ptr, num(size as f64)]);
+        self.call("zstd_free_ctx", &[ctx]);
+        out
     }
 
     /// The CD out of the drive, as a user pressing its button (src/ide.js eject)
