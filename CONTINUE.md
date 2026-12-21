@@ -99,7 +99,7 @@ without it the test is skipped.
 See plan.md, "Plan: v86 in Rust only", the block "Status and remaining work". In short:
 - **A. 9p.** Load a base filesystem (`filesystem: { basefs, baseurl }`), then restore 9p from JS states (state[45]),
   then test it with the site's Arch profile. This is the biggest piece.
-- **B. USB, HD Audio and TPM.** The front end has none of these devices yet. Port them only if a profile needs them.
+- **B. USB, HD Audio and TPM** (closed: no profile uses them). The front end has none of these devices yet. Port them only if a profile needs them.
 - **C. The page API**, and index.html/vm.html switched to the Rust front end, profile by profile.
 - **D. The `Vibe-Claude-rust-only-v86api` branch**, with the exact V86 API in Rust.
 - **E. Open issues:** the rare hang in tests/api/state.js after a restore; the 88 Closure errors (older than the port).
