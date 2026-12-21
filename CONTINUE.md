@@ -89,9 +89,10 @@ JS-emulator states with virtio devices are restored too (round 15 passed).
 
 ## The step in progress
 
-A2: 9p in JS-emulator states. `restore_9p` in `src/frontend/src/js_state.rs` and the test
-`tests/frontend/js_state_9p.mjs` are written but not yet committed or tested. If the working tree lost them, start
-A2 again from plan.md. A1 (the base filesystem) is done.
+None. A (9p: base filesystem, JS states, the Arch profile) is done. Next is B, then C, D, E1, E2 (see below and
+plan.md). The user said: stop the work (and the scheduled tasks) after E2 is finished.
+`tests/frontend/arch_state.mjs` needs `images/arch-dl/arch_state-v3.bin.zst` (from https://i.copy.sh/, not in git);
+without it the test is skipped.
 
 ## What remains after that
 

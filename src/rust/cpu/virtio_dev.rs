@@ -242,6 +242,39 @@ pub unsafe fn scratch() -> *const u8 { SCRATCH.as_ptr() }
 // to be notified again (VirtQueue.notify_me_after).
 static mut HOST_CHAIN: Option<(usize, usize, Chain)> = None;
 static mut HOST_REQUEST: Vec<u8> = Vec::new();
+/// Requests the host answers later (a 9p read waiting for a file to be fetched): virtio_host_hold's handles
+static mut HOST_HELD: Vec<Option<(usize, usize, Chain)>> = Vec::new();
+
+/// The request virtio_host_pop took is answered later: a handle for virtio_host_resume (-1: none was taken)
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub unsafe fn virtio_host_hold() -> i32 {
+    let Some(chain) = HOST_CHAIN.take() else { return -1 };
+    match HOST_HELD.iter().position(|x| x.is_none()) {
+        Some(h) => {
+            HOST_HELD[h] = Some(chain);
+            h as i32
+        },
+        None => {
+            HOST_HELD.push(Some(chain));
+            HOST_HELD.len() as i32 - 1
+        },
+    }
+}
+
+/// A held request becomes the one virtio_host_reply answers
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub unsafe fn virtio_host_resume(h: i32) {
+    if let Some(chain) = HOST_HELD.get_mut(h as usize).and_then(|x| x.take()) {
+        HOST_CHAIN = Some(chain);
+    }
+}
+
+/// Every held request dropped (the device was reset, or a state restored)
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub unsafe fn virtio_host_drop_held() { HOST_HELD.clear(); }
 
 /// The next request of queue `i`: the length of its readable bytes (at virtio_host_request), -1 when there is none
 #[no_mangle]

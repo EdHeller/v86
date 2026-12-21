@@ -149,6 +149,9 @@ impl Machine {
         let t = Tree { buffers, data };
         restore_cpu(core, &t, &s, self.sound_present)?;
         restore_virtio(core, &t, &s)?;
+        if t.has(&s, 45) {
+            restore_9p(core, &t, &t.at(&s, 45))?;
+        }
         let svga = restore_vga(core, &t, &t.at(&s, 52), self.display.svga_memory);
         core.call("update_state_flags", &[]);
         core.call("full_clear_tlb", &[]);
@@ -186,15 +189,7 @@ fn restore_virtio(core: &Core, t: &Tree, s: &JsValue) -> Result<(), String> {
         }
         let d = core.virtio_find(kind).ok_or("no such device")?;
         let dev = t.at(s, i);
-        // src/virtio.js VirtIO.get_state: ten fields, then the queues
-        let v = t.at(&dev, 0);
-        let length = Array::from(&v).length();
-        let queues: Vec<[f64; 10]> = (10..length).map(|k| {
-            let q = t.at(&v, k);
-            std::array::from_fn(|j| t.n(&q, j as u32))
-        }).collect();
-        core.virtio_set_transport(d, [t.n(&v, 0), t.n(&v, 1)], &t.u32s(&v, 2), &t.u32s(&v, 3),
-            [t.n(&v, 4), t.n(&v, 5), t.n(&v, 6), t.n(&v, 7), t.n(&v, 8), t.n(&v, 9)], &queues)?;
+        set_transport(core, t, d, &t.at(&dev, 0))?;
         match i {
             // rows, cols, ports
             82 => core.virtio_console_size(d, t.n(&dev, 2) as u32, t.n(&dev, 1) as u32),
@@ -249,10 +244,142 @@ fn restore_virtio(core: &Core, t: &Tree, s: &JsValue) -> Result<(), String> {
     Ok(())
 }
 
+/// src/virtio.js VirtIO.get_state (ten fields, then the queues) on the core's transport `d`
+fn set_transport(core: &Core, t: &Tree, d: i32, v: &JsValue) -> Result<(), String> {
+    let length = Array::from(v).length();
+    let queues: Vec<[f64; 10]> = (10..length).map(|k| {
+        let q = t.at(v, k);
+        std::array::from_fn(|j| t.n(&q, j as u32))
+    }).collect();
+    core.virtio_set_transport(d, [t.n(v, 0), t.n(v, 1)], &t.u32s(v, 2), &t.u32s(v, 3),
+        [t.n(v, 4), t.n(v, 5), t.n(v, 6), t.n(v, 7), t.n(v, 8), t.n(v, 9)], &queues)
+}
+
+/// virtio-9p and its filesystem (lib/9p.js Virtio9p.set_state, lib/filesystem.js FS.set_state and Inode.set_state):
+/// the transport, the protocol's version, msize, reply and fids, every inode (its directory entries, sha256 or symlink
+/// and lock regions), the qid counter, the files' contents (those still at baseurl are fetched when read)
+fn restore_9p(core: &Core, t: &Tree, p: &JsValue) -> Result<(), String> {
+    let Some((fs, dev, d)) = core.fs9p.borrow().as_ref().map(|f| (f.fs as f64, f.dev as f64, f.virtio)) else {
+        return Err("the state has a virtio-9p device and this machine has none (start it with filesystem)".into());
+    };
+    let text = |v: JsValue| v.as_string().unwrap_or_default().into_bytes();
+    let p9_input = |bytes: &[u8]| {
+        let at = core.addr("p9_in", &[num(bytes.len() as f64)]);
+        core.put(at, bytes);
+    };
+    let fs_str = |slot: f64, bytes: &[u8]| {
+        let at = core.addr("fs9p_str", &[num(slot), num(bytes.len() as f64)]);
+        core.put(at, bytes);
+    };
+    let f = t.at(p, 9);
+    if Array::from(&f).length() > 5 {
+        return Err("the state's 9p filesystem has mounts, which this front end does not have".into());
+    }
+    set_transport(core, t, d, &t.at(p, 2))?;
+    let version = text(t.at(p, 3));
+    p9_input(&version);
+    core.call("p9_version", &[num(dev), JsValue::TRUE, num(version.len() as f64)]);
+    core.call("p9_set", &[num(dev), num(1.0), num(t.n(p, 4))]);
+    core.call("p9_set", &[num(dev), num(0.0), num(t.n(p, 5))]);
+    let reply = t.b(p, 6).unwrap_or(&[]).to_vec();
+    core.call("p9_set_reply_length", &[num(dev), num(reply.len() as f64)]);
+    core.put(core.addr("p9_reply", &[num(dev)]), &reply);
+    core.call("p9_set", &[num(dev), num(2.0), num(t.n(p, 7))]);
+    core.call("p9_clear_fids", &[num(dev)]);
+    let fids = t.at(p, 8);
+    for fid in 0..Array::from(&fids).length() {
+        if !t.has(&fids, fid) {
+            continue;
+        }
+        let x = t.at(&fids, fid);
+        p9_input(&text(t.at(&x, 3)));
+        core.call("p9_set_fid", &[num(dev), num(fid as f64), num(t.n(&x, 0)), num(t.n(&x, 1)), num(t.n(&x, 2))]);
+    }
+
+    // the inodes
+    core.call("fs9p_clear", &[num(fs)]);
+    let set = |id: f64, field: u32, v: &JsValue| {
+        let value = if v.is_undefined() || v.is_null() { -1.0 } else { value_number(v) };
+        core.call("fs9p_set", &[num(fs), num(id), num(field as f64), num(value)]);
+    };
+    for inode in Array::from(&t.at(&f, 0)).iter() {
+        let id = core.call("fs9p_push_blank", &[num(fs)]).as_f64().unwrap_or(0.0);
+        let mode = t.n(&inode, 0);
+        set(id, 10, &num(mode));
+        let what = t.at(&inode, 1);
+        match mode as i32 & 0xF000 {
+            // the directory's entries: [name, id] pairs
+            0x4000 => {
+                let mut bytes = vec![];
+                for e in Array::from(&what).iter() {
+                    let name = e.dyn_ref::<Array>().map(|a| a.get(0)).unwrap_or_default();
+                    let name = name.as_string().unwrap_or_else(|| value_number(&name).to_string()).into_bytes();
+                    bytes.extend_from_slice(&t.n(&e, 1).to_le_bytes());
+                    bytes.extend_from_slice(&(name.len() as u16).to_le_bytes());
+                    bytes.extend_from_slice(&name);
+                }
+                fs_str(0.0, &bytes);
+                core.call("fs9p_set_dir", &[num(fs), num(id)]);
+            },
+            0x8000 => {
+                fs_str(0.0, &text(what));
+                core.call("fs9p_set_str", &[num(fs), num(id), num(1.0), JsValue::FALSE]);
+            },
+            0xA000 => {
+                fs_str(0.0, &text(what));
+                core.call("fs9p_set_str", &[num(fs), num(id), num(0.0), JsValue::FALSE]);
+            },
+            0xC000 => {
+                set(id, 9, &t.at(&what, 0));
+                set(id, 8, &t.at(&what, 1));
+            },
+            _ => {},
+        }
+        // status, size, uid, gid, fid, ctime, atime, mtime (fields 0-7)
+        for k in 0..8 {
+            set(id, k, &t.at(&inode, 3 + k));
+        }
+        set(id, 11, &num(((mode as i64 & 0xF000) >> 8) as f64));
+        set(id, 12, &t.at(&inode, 11));
+        set(id, 13, &t.at(&inode, 12));
+        set(id, 14, &t.at(&inode, 13));
+        // the lock regions: [type, start, length (0: to the end), proc_id, client_id]
+        let locks = t.at(&inode, 2);
+        if Array::from(&locks).length() > 0 {
+            let list = core.call("fs_lock_new", &[]).as_f64().unwrap_or(-1.0);
+            for l in Array::from(&locks).iter() {
+                let client = text(t.at(&l, 4));
+                core.put(core.addr("fs_lock_client", &[num(client.len() as f64)]), &client);
+                let length = if t.n(&l, 2) == 0.0 { f64::INFINITY } else { t.n(&l, 2) };
+                core.call("fs_lock_push", &[num(list), num(t.n(&l, 0)), num(t.n(&l, 1)), num(length), num(t.n(&l, 3))]);
+            }
+            set(id, 15, &num(list));
+        }
+        else {
+            set(id, 15, &num(-1.0));
+        }
+    }
+    let counter = core.call("fs9p_counter", &[num(fs)]);
+    core.call("fs9p_counter_set", &[counter, num(t.n(&f, 1))]);
+    let mut files = std::collections::HashMap::new();
+    for e in Array::from(&t.at(&f, 2)).iter() {
+        let key = t.at(&e, 0);
+        let id = key.as_string().and_then(|k| k.parse::<f64>().ok()).unwrap_or_else(|| value_number(&key));
+        files.insert(id as u64, t.b(&e, 1).unwrap_or(&[]).to_vec());
+    }
+    core.call("fs9p_set_sizes", &[num(fs), num(t.n(&f, 3)), num(t.n(&f, 4))]);
+    let mut f9 = core.fs9p.borrow_mut();
+    let f9 = f9.as_mut().unwrap();
+    f9.data = files;
+    f9.waiting.clear();
+    core.call("virtio_host_drop_held", &[]);
+    Ok(())
+}
+
 /// src/cpu.js set_state: the registers, the memory, and the devices in its order
 fn restore_cpu(core: &Core, t: &Tree, s: &JsValue, sound: bool) -> Result<(), String> {
     // the devices this front end has no restore for yet
-    for (i, name) in [(45, "virtio-9p"), (95, "USB"), (96, "HD audio"), (101, "TPM")] {
+    for (i, name) in [(95, "USB"), (96, "HD audio"), (101, "TPM")] {
         if t.has(s, i) {
             return Err(format!("the state has a {} device, which this front end cannot restore from a JavaScript state yet", name));
         }
@@ -261,6 +388,9 @@ fn restore_cpu(core: &Core, t: &Tree, s: &JsValue, sound: bool) -> Result<(), St
         if t.has(s, i) && core.virtio_find(kind).is_none() {
             return Err(format!("the state has a {} device and this machine has none (start it with one)", name));
         }
+    }
+    if t.has(s, 45) && core.fs9p.borrow().is_none() {
+        return Err("the state has a virtio-9p device and this machine has none (start it with filesystem)".into());
     }
     if t.has(s, 56) || t.has(s, 57) {
         return Err("a state of an older v86 (its IDE format)".into());

@@ -3,7 +3,7 @@
 // src/browser/filestorage.js ServerFileStorageWrapper): filesystem { basefs: a URL of the JSON tree, baseurl } from a
 // local HTTP server. The guest lists the tree (no file fetched), reads a file (fetched once), a zstd-compressed one
 // (its md5 matches), follows a symlink, appends to a base file; a file the guest never read is fetched for the page
-// (load_file, then read_file); a file never touched is never fetched.
+// (load_file, then read_file); two files read at once; a file never touched is never fetched.
 // Needs build/frontend/v86_front.js and build/v86.wasm.
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -18,7 +18,8 @@ const motd = Buffer.from("welcome to the base filesystem\n");
 const big = crypto.randomBytes(200 * 1024);
 const page = Buffer.from("for the page only\n");
 const untouched = Buffer.from("never read\n");
-const files = new Map([[sha(motd), motd], [sha(big) + ".bin.zst", zlib.zstdCompressSync(big)], [sha(page), page], [sha(untouched), untouched]]);
+const c1 = Buffer.from("concurrent one\n"), c2 = Buffer.from("concurrent two\n");
+const files = new Map([[sha(motd), motd], [sha(big) + ".bin.zst", zlib.zstdCompressSync(big)], [sha(page), page], [sha(untouched), untouched], [sha(c1), c1], [sha(c2), c2]]);
 const t = 1700000000;
 const basefs = { version: 3, size: motd.length + big.length + page.length + untouched.length, fsroot: [
     ["etc", 0, t, 0o40755, 0, 0, [
@@ -26,6 +27,8 @@ const basefs = { version: 3, size: motd.length + big.length + page.length + unto
         ["untouched", untouched.length, t, 0o100644, 0, 0, sha(untouched)],
     ]],
     ["big.bin", big.length, t, 0o100644, 0, 0, sha(big) + ".bin.zst"],
+    ["c1", c1.length, t, 0o100644, 0, 0, sha(c1)],
+    ["c2", c2.length, t, 0o100644, 0, 0, sha(c2)],
     ["page.txt", page.length, t, 0o100600, 1000, 1000, sha(page)],
     ["motd-link", 8, t, 0o120777, 0, 0, "etc/motd"],
 ] };
@@ -61,6 +64,9 @@ const steps = [
         () => fetched.filter(f => f === "base/" + sha(motd)).length === 1],
     ["md5sum /mnt/big.bin\n", /([0-9a-f]{32}) {2}\/mnt\/big\.bin/,
         serial => serial.match(/([0-9a-f]{32}) {2}\/mnt\/big\.bin/)[1] === crypto.createHash("md5").update(big).digest("hex")],
+    // (two requests waiting for their files at once: each answered)
+    ["cat /mnt/c1 & cat /mnt/c2 & wait; echo both\n", /both\r?\n/,
+        serial => /concurrent one/.test(serial) && /concurrent two/.test(serial)],
     ["echo appended >> /mnt/etc/motd; cat /mnt/etc/motd\n", /appended/,
         () => text(machine.read_file("/etc/motd")) === motd.toString() + "appended\n"],
 ];

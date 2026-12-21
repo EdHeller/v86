@@ -77,6 +77,8 @@ pub(crate) struct Step {
     input: f64,
     read: Option<Vec<u8>>,
     redo: Option<i32>,
+    /// the core's handle of its virtio request while it waits (virtio_host_hold)
+    held: i32,
 }
 
 impl Core {
@@ -233,10 +235,12 @@ impl Core {
         });
     }
 
-    /// The device was reset: its fids are gone (lib/9p.js reset)
+    /// The device was reset: its fids and waiting requests are gone (lib/9p.js reset)
     pub(crate) fn fs9p_reset(&self) {
-        if let Some(fs) = self.fs9p.borrow().as_ref() {
+        if let Some(fs) = self.fs9p.borrow_mut().as_mut() {
             self.call("p9_clear_fids", &[num(fs.dev as f64)]);
+            fs.waiting.clear();
+            self.call("virtio_host_drop_held", &[]);
         }
     }
 
@@ -262,12 +266,17 @@ impl Core {
         let at = self.f("p9_in", &[num(request.len() as f64)]) as u32;
         Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), at, request.len() as u32).copy_from(request);
         let req = self.f("p9_request", &[num(dev as f64)]);
-        self.fs9p_run(Step { req, fs, dev, request: request.to_vec(), input: 0.0, read: None, redo: None });
+        self.fs9p_run(Step { req, fs, dev, request: request.to_vec(), input: 0.0, read: None, redo: None, held: -1 });
     }
 
     /// A request's steps until it is answered, or until it waits for a file at baseurl (then run again)
     fn fs9p_run(&self, mut st: Step) {
         let (fs, dev, req) = (st.fs, st.dev, st.req);
+        // (a request that waited: its virtio request is the one to answer again)
+        if st.held >= 0 {
+            self.call("virtio_host_resume", &[num(st.held as f64)]);
+            st.held = -1;
+        }
         let arg = |i: i32| self.f("p9_arg", &[num(req), num(i as f64)]);
         let string = |i: i32| {
             let length = self.f("p9_arg_str", &[num(req), num(i as f64)]) as i32;
@@ -284,6 +293,7 @@ impl Core {
             {
                 let id = arg(0);
                 st.redo = Some(action);
+                st.held = self.f("virtio_host_hold", &[]) as i32;
                 self.fs9p_fetch(id, Some(st));
                 return;
             }
