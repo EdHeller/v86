@@ -27,10 +27,12 @@ const F_STATUS: u32 = 11;
 const F_CFG_CHANGED: u32 = 12;
 const F_CFG_GEN: u32 = 13;
 const F_QSEL: u32 = 14;
+const F_ISR: u32 = 15;
 const F_NUM_QUEUES: u32 = 16;
 const F_BDF: u32 = 17;
 const F_NOTIFY_LEN: u32 = 18;
 const F_DEVCFG_LEN: u32 = 19;
+const F_IRQ_LEVEL: u32 = 21;
 const DEVICE_FIELDS: u32 = 32;
 const QUEUE_FIELDS: u32 = 10;
 const FIELDS: u32 = DEVICE_FIELDS + QUEUE_FIELDS * 16;
@@ -630,6 +632,77 @@ impl Core {
     /// virtio-blk's image (for a state, and the page)
     pub(crate) fn virtio_blk_image(&self) -> Option<Vec<u8>> {
         self.virtio.borrow().iter().find_map(|x| match &x.kind { Kind::Blk { image, .. } => Some(image.clone()), _ => None })
+    }
+
+    /// The core's index of the device of this kind ("console", "rng", "net", "blk", "9p", "input", "balloon", "snd")
+    pub(crate) fn virtio_find(&self, kind: &str) -> Option<i32> {
+        self.virtio.borrow().iter().find(|x| kind == match x.kind {
+            Kind::Console { .. } => "console",
+            Kind::Rng => "rng",
+            Kind::Net { .. } => "net",
+            Kind::Blk { .. } => "blk",
+            Kind::P9 { .. } => "9p",
+            Kind::Input { .. } => "input",
+            Kind::Balloon { .. } => "balloon",
+            Kind::Snd => "snd",
+        }).map(|x| x.core)
+    }
+
+    /// src/virtio.js VirtIO.set_state on the core's transport: the feature selections, the device's and the driver's
+    /// features, features_ok, the status, the configuration's change and generation, the ISR, the selected queue
+    /// (`words`: those six in that order), then each queue's ten numbers (VirtQueue.set_state)
+    pub(crate) fn virtio_set_transport(&self, d: i32, select: [f64; 2], device_feature: &[u32], driver_feature: &[u32],
+        words: [f64; 6], queues: &[[f64; 10]]) -> Result<(), String>
+    {
+        let expected = self.virtio.borrow().iter().find(|x| x.core == d).map(|x| x.queues.len()).unwrap_or(0);
+        if queues.len() != expected {
+            return Err(format!("the state's virtio device has {} queues, this machine's {}", queues.len(), expected));
+        }
+        let f = self.fields(d);
+        let int = |x: f64| x as i64 as i32;
+        f.set_index(F_DEV_FSEL, int(select[0]));
+        f.set_index(F_DRV_FSEL, int(select[1]));
+        for i in 0..4 {
+            if let Some(&w) = device_feature.get(i as usize) { f.set_index(F_DEV_FEAT + i, w as i32); }
+            if let Some(&w) = driver_feature.get(i as usize) { f.set_index(F_DRV_FEAT + i, w as i32); }
+        }
+        let [features_ok, status, changed, generation, isr, qsel] = words.map(int);
+        f.set_index(F_FEATURES_OK, features_ok);
+        f.set_index(F_STATUS, status);
+        f.set_index(F_CFG_CHANGED, changed);
+        f.set_index(F_CFG_GEN, generation);
+        f.set_index(F_ISR, isr);
+        // (the interrupt's line is the interrupt controllers' state, restored with them)
+        f.set_index(F_IRQ_LEVEL, (isr != 0) as i32);
+        f.set_index(F_QSEL, qsel);
+        for (i, q) in queues.iter().enumerate() {
+            let base = DEVICE_FIELDS + QUEUE_FIELDS * i as u32;
+            for k in 0..9 {
+                f.set_index(base + k, int(q[k as usize]));
+            }
+            // the used ring's index as virtio.js before its wrapping fix (a state without the marker 1)
+            f.set_index(base + 9, (q[9] != 1.0) as i32);
+        }
+        Ok(())
+    }
+
+    /// virtio-console's size from a state (src/virtio_console.js set_state)
+    pub(crate) fn virtio_console_size(&self, d: i32, cols: u32, rows: u32) {
+        for device in self.virtio.borrow_mut().iter_mut().filter(|x| x.core == d) {
+            if let Kind::Console { cols: c, rows: r, .. } = &mut device.kind {
+                (*c, *r) = (cols, rows);
+            }
+        }
+        self.call("virtio_console_set_size", &[num(d as f64), num(cols as f64), num(rows as f64)]);
+    }
+
+    /// virtio-input's selected configuration entry from a state (src/virtio_input.js set_state)
+    pub(crate) fn virtio_input_select(&self, d: i32, select: u8, subsel: u8) {
+        for device in self.virtio.borrow_mut().iter_mut().filter(|x| x.core == d) {
+            if let Kind::Input { select: s, subsel: u, .. } = &mut device.kind {
+                (*s, *u) = (select, subsel);
+            }
+        }
     }
 
     pub(crate) fn set_virtio_blk_image(&self, new: Vec<u8>) {

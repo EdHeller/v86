@@ -148,6 +148,7 @@ impl Machine {
         let s = get(&info, "state");
         let t = Tree { buffers, data };
         restore_cpu(core, &t, &s, self.sound_present)?;
+        restore_virtio(core, &t, &s)?;
         let svga = restore_vga(core, &t, &t.at(&s, 52), self.display.svga_memory);
         core.call("update_state_flags", &[]);
         core.call("full_clear_tlb", &[]);
@@ -173,14 +174,92 @@ impl Machine {
     }
 }
 
+/// The virtio devices of a state: its index in src/cpu.js's state, the kind (Core::virtio_find), the name
+const VIRTIO: &[(u32, &str, &str)] = &[(82, "console", "virtio-console"), (83, "net", "virtio-net"), (84, "balloon", "virtio-balloon"),
+    (97, "rng", "virtio-rng"), (98, "blk", "virtio-blk"), (99, "snd", "virtio-sound"), (100, "input", "virtio-input")];
+
+/// The virtio devices (src/virtio_*.js set_state), after the memory: virtio-snd reads its queued periods from it
+fn restore_virtio(core: &Core, t: &Tree, s: &JsValue) -> Result<(), String> {
+    for &(i, kind, _) in VIRTIO {
+        if !t.has(s, i) {
+            continue;
+        }
+        let d = core.virtio_find(kind).ok_or("no such device")?;
+        let dev = t.at(s, i);
+        // src/virtio.js VirtIO.get_state: ten fields, then the queues
+        let v = t.at(&dev, 0);
+        let length = Array::from(&v).length();
+        let queues: Vec<[f64; 10]> = (10..length).map(|k| {
+            let q = t.at(&v, k);
+            std::array::from_fn(|j| t.n(&q, j as u32))
+        }).collect();
+        core.virtio_set_transport(d, [t.n(&v, 0), t.n(&v, 1)], &t.u32s(&v, 2), &t.u32s(&v, 3),
+            [t.n(&v, 4), t.n(&v, 5), t.n(&v, 6), t.n(&v, 7), t.n(&v, 8), t.n(&v, 9)], &queues)?;
+        match i {
+            // rows, cols, ports
+            82 => core.virtio_console_size(d, t.n(&dev, 2) as u32, t.n(&dev, 1) as u32),
+            // num_pages, actual
+            84 => {
+                let counts = core.balloon_state(d);
+                counts.set_index(0, t.n(&dev, 1) as i32);
+                counts.set_index(1, t.n(&dev, 2) as i32);
+            },
+            // a writable image's bytes (SyncBuffer.get_state: its length and bytes)
+            98 => {
+                let b = t.at(&dev, 1);
+                if let Some(bytes) = t.b(&b, 1) {
+                    core.set_virtio_blk_image(bytes.to_vec());
+                }
+            },
+            // the stream (params or null, prepared, running, started, played, the queued periods' heads), as the
+            // core's virtio_snd_load takes it
+            99 => {
+                let params = t.at(&dev, 1);
+                let mut w = vec![t.has(&dev, 1) as u32 as f64];
+                w.extend((0..5).map(|k| t.n(&params, k)));
+                w.extend([t.n(&dev, 2), t.n(&dev, 3), t.n(&dev, 4), t.n(&dev, 5)]);
+                let heads = t.at(&dev, 6);
+                if Array::is_array(&heads) {
+                    w.extend(Array::from(&heads).iter().map(|x| value_number(&x)));
+                }
+                let bytes: Vec<u8> = w.iter().flat_map(|x| x.to_le_bytes()).collect();
+                let at = core.addr("virtio_scratch", &[num(bytes.len() as f64)]);
+                core.put(at, &bytes);
+                core.call("virtio_snd_load", &[num(w.len() as f64)]);
+            },
+            // select, subsel, the pending events (flat triples)
+            100 => {
+                core.virtio_input_select(d, t.n(&dev, 1) as u8, t.n(&dev, 2) as u8);
+                let flat = t.at(&dev, 3);
+                let mut events: Vec<i32> = if Array::is_array(&flat) {
+                    Array::from(&flat).iter().map(|x| value_number(&x) as i64 as i32).collect()
+                }
+                else {
+                    vec![]
+                };
+                events.truncate(events.len() / 3 * 3);
+                let bytes: Vec<u8> = events.iter().flat_map(|x| x.to_le_bytes()).collect();
+                let at = core.addr("virtio_scratch", &[num(bytes.len() as f64)]);
+                core.put(at, &bytes);
+                core.call("virtio_input_load", &[num(d as f64), num((events.len() / 3) as f64)]);
+            },
+            _ => {},
+        }
+    }
+    Ok(())
+}
+
 /// src/cpu.js set_state: the registers, the memory, and the devices in its order
 fn restore_cpu(core: &Core, t: &Tree, s: &JsValue, sound: bool) -> Result<(), String> {
     // the devices this front end has no restore for yet
-    for (i, name) in [(45, "virtio-9p"), (82, "virtio-console"), (83, "virtio-net"), (84, "virtio-balloon"), (95, "USB"), (96, "HD audio"),
-        (97, "virtio-rng"), (98, "virtio-blk"), (99, "virtio-sound"), (100, "virtio-input"), (101, "TPM")]
-    {
+    for (i, name) in [(45, "virtio-9p"), (95, "USB"), (96, "HD audio"), (101, "TPM")] {
         if t.has(s, i) {
             return Err(format!("the state has a {} device, which this front end cannot restore from a JavaScript state yet", name));
+        }
+    }
+    for &(i, kind, name) in VIRTIO {
+        if t.has(s, i) && core.virtio_find(kind).is_none() {
+            return Err(format!("the state has a {} device and this machine has none (start it with one)", name));
         }
     }
     if t.has(s, 56) || t.has(s, 57) {

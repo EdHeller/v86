@@ -85,19 +85,11 @@ The Rust front end runs these:
 - multiboot and ACPI;
 - the page facade.
 
-The last pushed commit is ece8f421, which restores JS-emulator saved states. Everything passed on it in round 14.
+JS-emulator states with virtio devices are restored too (round 15 passed).
 
 ## The step in progress
 
-**Restoring JS-emulator states that contain virtio devices.** The patch `tools/port/wip-virtio-js-state.patch` is
-applied to the working tree (`virtio.rs`, `js_state.rs`), and the new test `tests/frontend/js_state_virtio.mjs`
-passes with the JIT on and off. It is in `tools/port/round.sh`. Round 15 was started to check everything.
-
-- If that round passed (all lines `exit 0`, suites as above): commit and push, delete the patch file, and change
-  this section.
-- If the working tree is clean and the patch is still in `tools/port/`, the container was replaced: apply the patch,
-  re-create the test from the description in plan.md (log line "JS-emulator states with virtio devices"), and run
-  the round again.
+None. The last step, JS-emulator states with virtio devices, passed round 15 and is pushed. Take A1 next (below).
 
 ## What remains after that
 

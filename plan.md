@@ -705,9 +705,9 @@ Status and remaining work (updated 2026-12-21; the dated log under "Progress" ha
   fetch, relay, DoH and wisp; virtio-console/-rng/-blk/-9p (an empty filesystem)/-input/-balloon/-snd; SB16 and
   the PC speaker; multiboot, bzImage and ACPI; its own save format (state.rs); the page facade
   (src/browser/rust_v86.js). It restores states saved by the JavaScript emulator (js_state.rs) for the core devices.
-- In test (round 15 running): JS-emulator states with virtio devices (restore_virtio: transport and queues,
+- Done 2026-12-21 (round 15): JS-emulator states with virtio devices (restore_virtio: transport and queues,
   console size, balloon counts, blk image, snd stream, input events). tests/frontend/js_state_virtio.mjs passes
-  with the JIT on and off. Commit when the round passes.
+  with the JIT on and off.
 - Next, in this order:
   A. 9p, the largest piece (step 5; the site's Arch profile needs it):
      A1. fs9p.rs loads a base filesystem: `filesystem: { basefs, baseurl }` (lib/filesystem.js load_from_json:
@@ -1114,3 +1114,4 @@ Progress (branch `Vibe-Claude-rust-only`):
   shell answers, /dev/vda reads back, /dev/hvc0 written, the balloon emptied. Passes with JIT on and off. Added to
   tools/port/round.sh; round 15 running. The plan's "Status and remaining work" block rewritten (A 9p with basefs and
   states, B USB/HD Audio/TPM, C the page switch, D the V86 API branch, E open issues).
+- 2026-12-21: Round 15 passed (all builds, buildroot 2.6 s / 635 M, 27 front-end runs exit 0, suites pass): the virtio JS-state step committed; the patch file deleted.
