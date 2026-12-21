@@ -6,7 +6,8 @@
 //
 // Sound: the PC speaker as a square wave and the SB16's samples, played with WebAudio (unless disable_speaker).
 //
-// Not there (yet): saved states of the JavaScript emulator (initial_state).
+// Saved states of the JavaScript emulator (initial_state, restore_state) are restored too, for the devices
+// src/frontend/src/js_state.rs knows (not yet: virtio devices, 9p, USB, HD audio, TPM).
 
 /** @const */
 const FRONT_END = "build/frontend/v86_front.js";
@@ -148,7 +149,8 @@ RustV86.prototype.init = async function()
         }
         files[name] = await this.load(file, name, i, wanted.length + 1);
     }
-    if(o.initial_state) console.warn("v86 (Rust): a JavaScript emulator's state is not restored; booting instead");
+    // (a state saved by the JavaScript emulator, as the site's profiles have: src/frontend/src/js_state.rs)
+    const initial_state = o.initial_state ? await this.load(o.initial_state, "initial_state", wanted.length, wanted.length + 1) : undefined;
     const core = await this.load({ url: o.wasm_path || "build/v86.wasm" }, "wasm", wanted.length, wanted.length + 1);
 
     const net = o.net_device || {};
@@ -171,6 +173,7 @@ RustV86.prototype.init = async function()
         "acpi": !!o.acpi,
         "cpu_cores": o.cpu_cores || 1,
     });
+    if(initial_state) this.machine["restore_js_state"](initial_state);
     if(relay_socket) this.connect_relay(relay);
     if(o.filesystem) this.fs9p = {};
     if(files.cdrom) this.v86.cpu.devices.cdrom = { has_disk: () => true, buffer: null };
@@ -505,7 +508,10 @@ RustV86.prototype.save_state = async function()
 RustV86.prototype.restore_state = async function(state)
 {
     while(this.machine["jit_busy"]()) await new Promise(r => setTimeout(r, 0));
-    this.machine["restore_state"](new Uint8Array(state));
+    const bytes = new Uint8Array(state);
+    // ("v86r": this front end's own state; else the JavaScript emulator's, maybe zstd-compressed)
+    if(bytes[0] === 0x76 && bytes[1] === 0x38 && bytes[2] === 0x36 && bytes[3] === 0x72) this.machine["restore_state"](bytes);
+    else this.machine["restore_js_state"](bytes);
 };
 
 RustV86.prototype.create_file = async function(file, data)

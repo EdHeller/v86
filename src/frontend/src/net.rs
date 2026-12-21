@@ -111,6 +111,9 @@ fn page_is_https() -> bool {
 }
 
 impl Network {
+    /// Whether the machine has an NE2000 card
+    pub(crate) fn has_ne2k(&self) -> bool { self.present && matches!(self.card, Card::Ne2k) }
+
     /// After a restore: the connections and frames of before are gone
     pub(crate) fn reset(&mut self) {
         self.to_guest.clear();

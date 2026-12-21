@@ -17,6 +17,7 @@ mod floppy;
 mod fs9p;
 mod ide;
 mod input;
+mod js_state;
 mod net;
 mod screen;
 mod sound;

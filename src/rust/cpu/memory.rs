@@ -205,6 +205,10 @@ pub fn allocate_memory(size: u32) -> u32 {
     ptr
 }
 
+/// Where the guest's memory starts in the module's memory (allocate_memory's answer)
+#[no_mangle]
+pub unsafe fn guest_memory_offset() -> u32 { mem8 as u32 }
+
 #[no_mangle]
 pub unsafe fn zero_memory(addr: u32, size: u32) {
     ptr::write_bytes(mem8.offset(addr as isize), 0, size as usize);
