@@ -25,6 +25,8 @@ const UDP_HEADER_SIZE: usize = 8;
 const TCP_EVENT_FRAME: i32 = 0;
 const TCP_EVENT_NEW: i32 = 1;
 const TCP_EVENT_DATA: i32 = 4;
+const TCP_EVENT_SHUTDOWN: i32 = 5;
+const TCP_EVENT_CLOSE: i32 = 6;
 const TCP_EVENT_RELEASE: i32 = 7;
 const ETH_HEADER_SIZE: usize = 14;
 
@@ -49,6 +51,8 @@ pub(crate) struct Network {
     pub to_page: Vec<Vec<u8>>,
     /// the guest's HTTP connections to port 80, by the core's handle (src/browser/fetch_network.js)
     http: HashMap<i32, Http>,
+    /// all of the guest's TCP connections as streams of a wisp server (src/frontend/src/wisp.rs)
+    wisp: Option<super::wisp::SharedWisp>,
 }
 
 /// An HTTP request on its way in: the bytes so far; once the head is read, the request waiting for the rest of its body
@@ -262,7 +266,7 @@ fn deliver(exports: &Object, memory: &WebAssembly::Memory, card: Card, frame: &[
     }
 }
 
-fn web_log(text: &str) {
+pub(crate) fn web_log(text: &str) {
     let console = get(&js_sys::global(), "console");
     if let Ok(warn) = get(&console, "warn").dyn_into::<Function>() {
         let _ = warn.call1(&console, &text.into());
@@ -274,7 +278,7 @@ impl Core {
 
     /// The card (src/ne2k.js: port 0x300, PCI 00:05.0, a MAC address 00:22:15:xx:xx:xx; or virtio-net) and the
     /// services' settings
-    pub(crate) fn net_setup(&self, relay: bool, doh_server: Option<String>, virtio: bool) -> Result<(), String> {
+    pub(crate) fn net_setup(&self, relay: bool, doh_server: Option<String>, virtio: bool, wisp_url: Option<String>) -> Result<(), String> {
         let card = if virtio {
             Card::Virtio(self.virtio_net_setup()?)
         }
@@ -294,6 +298,7 @@ impl Core {
         // (a host as src/browser/fake_network.js takes it; or the URL itself)
         let server = doh_server.filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_DOH_SERVER.to_string());
         network.doh_url = if server.contains("://") { server } else { format!("https://{}/dns-query", server) };
+        network.wisp = wisp_url.map(|url| super::wisp::create(url, self.exports.clone(), self.memory.clone()));
         Ok(())
     }
 
@@ -337,9 +342,29 @@ impl Core {
                 let syn = bytes();
                 let tcp = ETH_HEADER_SIZE + (syn.get(ETH_HEADER_SIZE).copied().unwrap_or(0) & 0x0F) as usize * 4;
                 let dport = syn.get(tcp + 2..tcp + 4).map_or(0, |p| u16::from_be_bytes([p[0], p[1]]));
-                if dport == 80 {
+                let wisp = self.network.borrow().wisp.clone();
+                if let Some(wisp) = wisp {
+                    // every connection a stream (src/browser/wisp_network.js on_tcp_connection)
+                    let ip = ETH_HEADER_SIZE + 16;
+                    let host = syn.get(ip..ip + 4).map_or([0; 4], |h| [h[0], h[1], h[2], h[3]]);
+                    super::wisp::tcp_new(&wisp, id, host, dport);
+                    self.call("net_tcp_accept", &[num(id as f64), JsValue::from_bool(false), num(0.0), num(0.0)]);
+                }
+                else if dport == 80 {
                     self.network.borrow_mut().http.insert(id, Http::default());
                     self.call("net_tcp_accept", &[num(id as f64), JsValue::from_bool(false), num(0.0), num(0.0)]);
+                }
+            },
+            TCP_EVENT_DATA | TCP_EVENT_SHUTDOWN | TCP_EVENT_CLOSE | TCP_EVENT_RELEASE
+                if self.network.borrow().wisp.as_ref().is_some_and(|w| super::wisp::tcp_handles(w, id)) =>
+            {
+                let wisp = self.network.borrow().wisp.clone().unwrap();
+                if kind == TCP_EVENT_DATA {
+                    super::wisp::tcp_data(&wisp, id, bytes());
+                }
+                else {
+                    // (wisp has no half-close: a shutdown closes the stream, as src/browser/wisp_network.js)
+                    super::wisp::tcp_closed(&wisp, id);
                 }
             },
             TCP_EVENT_DATA => {

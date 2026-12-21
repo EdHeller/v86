@@ -22,6 +22,7 @@ mod screen;
 mod sound;
 mod state;
 mod virtio;
+mod wisp;
 
 /// src/const.js WASM_TABLE_SIZE and WASM_TABLE_OFFSET: the JIT's modules go into the table from the offset
 const WASM_TABLE_SIZE: u32 = 12000;
@@ -158,6 +159,8 @@ pub struct Machine {
     /// send_text's keys still to type (each key's scan codes), and when the next one is due
     typing: std::collections::VecDeque<Vec<u8>>,
     next_key: f64,
+    /// the guest's instruction counter when the last of send_text's keys went
+    key_counter: u32,
     /// the sound and the core's other events (src/frontend/src/sound.rs), and whether there is an SB16
     sound: sound::Sound,
     sound_present: bool,
@@ -212,7 +215,7 @@ impl Machine {
             jit_in_flight: Default::default(), core_hash: state::hash(&core_bytes.to_vec()) });
 
         let mut machine = Machine { core: shared, _imports: closures, serial: Vec::new(), display: screen::Display::new(), keys_down: Vec::new(), mouse_pending: false,
-            typing: Default::default(), next_key: 0.0, sound: Default::default(), sound_present: false };
+            typing: Default::default(), next_key: 0.0, key_counter: 0, sound: Default::default(), sound_present: false };
         // the IDE drives' images: bytes, or { url, size } fetched as they are read (src/frontend/src/ide.rs)
         let mut ide_images = Vec::new();
         for name in ["hda", "hdb", "cdrom"] {
@@ -303,10 +306,15 @@ impl Machine {
     }
 }
 
-/// send_text's pace: a key every this many milliseconds
-/// src/rust/cpu/global_pointers.rs acpi_enabled
+/// src/rust/cpu/global_pointers.rs acpi_enabled, instruction_counter, in_hlt
 const ACPI_ENABLED_OFFSET: u32 = 552;
+const INSTRUCTION_COUNTER_OFFSET: u32 = 664;
+const IN_HLT_OFFSET: u32 = 616;
+/// send_text's pace: a key every this many milliseconds, and only once the guest has run this many instructions
+/// since the last one (or waits in HLT): on a loaded host the guest runs less per millisecond, and keys sent by the
+/// clock alone outran it (a key lost now and then)
 const TYPING_INTERVAL_MS: f64 = 8.0;
+const TYPING_INTERVAL_INSTRUCTIONS: u32 = 2_000_000;
 
 impl Machine {
     /// The next of send_text's keys when it is due: whether keys are left
@@ -315,11 +323,16 @@ impl Machine {
             return false;
         }
         let now = microtick();
-        if now >= self.next_key {
+        let memory = self.memory();
+        let counter = js_sys::Uint32Array::new_with_byte_offset_and_length(&memory, INSTRUCTION_COUNTER_OFFSET, 1).get_index(0);
+        let halted = js_sys::Uint8Array::new_with_byte_offset_and_length(&memory, IN_HLT_OFFSET, 1).get_index(0) != 0;
+        let guest_ready = halted || counter.wrapping_sub(self.key_counter) >= TYPING_INTERVAL_INSTRUCTIONS;
+        if now >= self.next_key && guest_ready {
             if let Some(key) = self.typing.pop_front() {
                 self.send_scancodes(&key);
             }
             self.next_key = now + TYPING_INTERVAL_MS;
+            self.key_counter = counter;
         }
         !self.typing.is_empty()
     }
@@ -458,11 +471,13 @@ impl Machine {
         self.core.borrow().as_ref().unwrap().ide_setup(hda, hdb, cdrom);
         // the network card (net: true), its frames answered by the core's network services; or (net_relay: true)
         // all of them to the page, for a relay (src/browser/network.js: ethernet over a WebSocket)
-        // (doh_server: DNS over HTTPS through that server, else static DNS answers)
+        // (doh_server: DNS over HTTPS through that server, else static DNS answers); or (wisp_url) the services with
+        // the TCP connections as streams of a wisp server (src/frontend/src/wisp.rs)
         let relay = get(config, "net_relay").as_bool() == Some(true);
-        if get(config, "net").as_bool() == Some(true) || relay {
+        let wisp = get(config, "wisp_url").as_string().filter(|u| !u.is_empty());
+        if get(config, "net").as_bool() == Some(true) || relay || wisp.is_some() {
             let virtio = get(config, "net_device").as_string().as_deref() == Some("virtio");
-            self.core.borrow().as_ref().unwrap().net_setup(relay, get(config, "doh_server").as_string(), virtio)
+            self.core.borrow().as_ref().unwrap().net_setup(relay && wisp.is_none(), get(config, "doh_server").as_string(), virtio, wisp)
                 .map_err(|e| JsValue::from_str(&e))?;
         }
         // virtio-console (virtio_console: true), virtio-rng (virtio_rng: true)

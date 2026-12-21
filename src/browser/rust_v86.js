@@ -6,8 +6,8 @@
 //
 // Sound: the PC speaker as a square wave and the SB16's samples, played with WebAudio (unless disable_speaker).
 //
-// Not there (yet): async (partly loaded) disks and split images, saved states of the JavaScript emulator
-// (initial_state), ACPI, wisp relays, changing or ejecting disks at run time.
+// Not there (yet): split images, saved states of the JavaScript emulator (initial_state), changing or ejecting disks
+// at run time.
 
 /** @const */
 const FRONT_END = "build/frontend/v86_front.js";
@@ -141,7 +141,8 @@ RustV86.prototype.init = async function()
 
     const net = o.net_device || {};
     const relay = net.relay_url || o.network_relay_url;
-    if(relay && /^wisps?:/.test(relay)) console.warn("v86 (Rust): wisp relays are not supported yet; using fetch");
+    // (a wisp server: the TCP connections as its streams, src/frontend/src/wisp.rs)
+    const wisp = relay && /^wisps?:/.test(relay) ? relay : undefined;
     const relay_socket = relay && /^wss?:/.test(relay);
     this.machine = await front["Machine"]["create"](core, {
         "memory_size": o.memory_size || 64 << 20,
@@ -152,6 +153,7 @@ RustV86.prototype.init = async function()
         "filesystem": !!o.filesystem,
         "net": !!relay,
         "net_relay": !!relay_socket,
+        "wisp_url": wisp,
         "net_device": net.type === "virtio" ? "virtio" : "ne2k",
         "virtio_console": !!o.virtio_console,
         "acpi": !!o.acpi,

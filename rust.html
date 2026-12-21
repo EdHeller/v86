@@ -13,6 +13,7 @@
     &net_device=virtio (virtio-net instead of the NE2000) &virtio_console=1 &virtio_rng=1 &virtio_blk=image &filesystem=0 (no 9p filesystem: the guest's /mnt)
     &doh=cloudflare-dns.com (DNS over HTTPS through that server; else static answers)
     &relay=wss://... (every frame of the card through a WebSocket relay instead, as src/browser/network.js)
+    &relay=wisps://... (the TCP connections as streams of a wisp server, as src/browser/wisp_network.js)
 -->
 <style>
     :root { --bg: #fff; --fg: #111; --muted: #666; --screen: #000; --screen-fg: #ccc; }
@@ -69,14 +70,15 @@ async function start()
         filesystem: query.get("filesystem") !== "0",
         cmdline: query.get("cmdline") ?? ((query.get("serial") ? "console=ttyS0 " : "") + "tsc=reliable mitigations=off random.trust_cpu=on"),
         net: query.get("net") !== "0",
-        net_relay: !!query.get("relay"),
+        net_relay: /^wss?:/.test(query.get("relay") || ""),
+        wisp_url: /^wisps?:/.test(query.get("relay") || "") ? query.get("relay") : undefined,
         doh_server: query.get("doh") || undefined,
         net_device: query.get("net_device") || "ne2k",
         virtio_console: !!query.get("virtio_console"),
         virtio_rng: !!query.get("virtio_rng"),
         sound: query.get("sound") !== "0",
     });
-    if(query.get("relay")) connect_relay(query.get("relay"));
+    if(/^wss?:/.test(query.get("relay") || "")) connect_relay(query.get("relay"));
     window.machine = machine;
     for(const id of ["pause", "reset", "ctrl_alt_del", "save", "restore", "send_file"]) $(id).disabled = false;
     $("screen").focus();
