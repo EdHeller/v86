@@ -104,8 +104,11 @@ cannot be seen in it. `--count` measures the work instead, exactly:
 Measured: three counted boots of buildroot to the shell all executed 635,827,958 guest and 29,256,748,061 core
 instructions while their CPU time spread 13 %.
 
-Not counted (yet): the generated (JIT) modules' own instructions; the work that generates them and the calls they
-make into the core are. The counted runs are about 2x slower and are not timed.
+The generated (JIT) modules are counted too, as one total beside the core's: tools/wasm-count is also built as a
+library for wasm32 (`instrument_jit`), and the profiler instruments each module as the JIT hands it over, so that its
+straight-line runs add into one imported counter (`e.__jit_count`). Buildroot to the shell: 29,256.7 M core and
+13,223.9 M generated instructions, 66.8 WebAssembly instructions per guest instruction, the same on both runs. The
+counted runs are about 2x slower and are not timed.
 
 ## The counters of the profiler build
 

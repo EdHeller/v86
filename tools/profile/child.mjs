@@ -57,6 +57,30 @@ if(VIRTUAL)
 // ---------------------------------------------------------------------------------------------------------------
 // Generated code: every WebAssembly module the JIT hands to the engine (count, bytes, synchronous compile time)
 const wasm = { modules: 0, bytes: 0, sync_ms: 0 };
+// (--count: every generated module instrumented by tools/wasm-count's instrument_jit, built for wasm32, so that it adds
+// the instructions it executes to one counter, the import e.__jit_count)
+let jit_count = null, jit_counter = null;
+if(opt.jit_count)
+{
+    const tool = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(opt.jit_count)), {}).exports;
+    jit_counter = new WebAssembly.Global({ value: "i64", mutable: true }, 0n);
+    jit_count = code => {
+        const bytes = new Uint8Array(code.buffer || code, code.byteOffset || 0, code.byteLength);
+        const ptr = tool.alloc(bytes.length);
+        new Uint8Array(tool.memory.buffer, ptr, bytes.length).set(bytes);
+        const n = tool.instrument_jit(ptr, bytes.length);
+        tool.free(ptr, bytes.length);
+        if(!n) throw new Error("wasm-count: a generated module could not be instrumented");
+        return new Uint8Array(tool.memory.buffer, tool.output_ptr(), n).slice();
+    };
+}
+// (a generated module: the JIT's, imported from "e" once the core is running)
+const generated = () => !!(emulator && emulator.v86 && emulator.v86.cpu && emulator.v86.cpu.jit_imports);
+function counted_imports(imports)
+{
+    if(imports && imports.e) imports.e.__jit_count = jit_counter;
+    return imports;
+}
 {
     const size = code => code.byteLength === undefined ? 0 : code.byteLength;
     const instantiate = WebAssembly.instantiate, Module = WebAssembly.Module;
@@ -77,6 +101,7 @@ const wasm = { modules: 0, bytes: 0, sync_ms: 0 };
             // there after the current slice of the main loop, which ends at the same guest instruction on every run of
             // the virtual clock, instead of whenever the engine's background compile finishes)
             const t = real_now();
+            if(jit_count && generated()) { code = jit_count(code); imports = counted_imports(imports); }
             const module = new Module(code);
             const instance = new WebAssembly.Instance(module, imports);
             wasm.sync_ms += real_now() - t;
@@ -93,6 +118,11 @@ const wasm = { modules: 0, bytes: 0, sync_ms: 0 };
                 fs.writeFileSync(path.join(process.env.V86_DUMP_WASM, wasm.modules + ".wasm"), new Uint8Array(args[0]));
             }
             const t = real_now();
+            if(jit_count && generated())
+            {
+                args = [jit_count(args[0])];
+                counted_imports({ e: emulator.v86.cpu.jit_imports });
+            }
             const m = new target(...args);
             wasm.sync_ms += real_now() - t; wasm.modules++; wasm.bytes += size(args[0]);
             return m;
@@ -283,6 +313,7 @@ function snapshot(name)
         cpu_all: (all.user + all.system) / 1e6,
         insn: instructions(),
         wasm_insn: wasm_counted(),
+        jit_insn: jit_counter ? Number(jit_counter.value) : undefined,
         idle: (VIRTUAL ? skipped_ms : idle_ms) / 1000,
         modules: wasm.modules, wasm_bytes: wasm.bytes, wasm_sync: wasm.sync_ms / 1000,
         draw: opt.check_draw ? check_draw() : undefined,

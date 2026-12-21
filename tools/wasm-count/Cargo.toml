@@ -14,3 +14,7 @@ edition = "2021"
 wasmparser = "0.264.0"
 wasm-encoder = { version = "0.264.0", features = ["wasmparser"] }
 rustc-demangle = "0.1.28"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+path = "src/lib.rs"

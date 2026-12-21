@@ -57,7 +57,8 @@
 //                            (every WebAssembly instruction the core executes counted, per function) and run
 //                            --deterministic (--count-runs N times, default 2: they must agree exactly); reported per
 //                            mark, against the first build, and by function. The counted runs are ~2x slower and
-//                            not timed; generated (JIT) code is not counted, the work that generates and runs it is
+//                            not timed; generated (JIT) code is counted too (one total, beside the core's): each
+//                            module instrumented as it is made, by the same tool built for wasm32
 //   --deterministic          the JIT's modules compiled at once and handed over after the current slice (instead of
 //                            when the engine's background compile finishes): with the virtual clock, every run of a
 //                            build executes exactly the same guest and core instructions
@@ -368,6 +369,13 @@ if(args.count)
         say("\n(building tools/wasm-count)");
         execFileSync("cargo", ["build", "--release", "-q", "--manifest-path", path.join(root, "tools/wasm-count/Cargo.toml")], { stdio: "inherit" });
     }
+    // (the same instrumenter for wasm32: the child instruments each generated module with it, synchronously)
+    const jit_tool = path.join(root, "build/wasm32-unknown-unknown/release/wasm_count.wasm");
+    if(!fs.existsSync(jit_tool))
+    {
+        say("\n(building tools/wasm-count for wasm32)");
+        execFileSync("cargo", ["build", "--release", "-q", "--lib", "--target", "wasm32-unknown-unknown", "--manifest-path", path.join(root, "tools/wasm-count/Cargo.toml")], { stdio: "inherit" });
+    }
     const count_runs = Math.max(1, +args["count-runs"] || 2);
     say("\n==== exact work: each build instrumented (tools/wasm-count), " + count_runs + " deterministic runs ====");
     const counted = {};
@@ -378,16 +386,17 @@ if(args.count)
         counted[b.name] = [];
         for(let i = 0; i < count_runs; i++)
         {
-            const r = await run({ ...b, wasm }, { deterministic: true });
+            const r = await run({ ...b, wasm }, { deterministic: true, jit_count: jit_tool });
             counted[b.name].push(r);
-            say("  " + b.name.padEnd(12) + describe_run(r) + "   " + (r.end && r.end.wasm_insn !== undefined ? (r.end.wasm_insn / 1e9).toFixed(4) + " G core instructions" : "no counts"));
+            say("  " + b.name.padEnd(12) + describe_run(r) + "   " + (r.end && r.end.wasm_insn !== undefined ? (r.end.wasm_insn / 1e9).toFixed(4) + " G core, " + (r.end.jit_insn / 1e9).toFixed(4) + " G generated instructions" : "no counts"));
         }
-        report.builds[b.name].count = counted[b.name].map(r => ({ ok: r.ok, marks: r.marks.map(m => ({ name: m.name, insn: m.insn, wasm_insn: m.wasm_insn })),
+        report.builds[b.name].count = counted[b.name].map(r => ({ ok: r.ok, marks: r.marks.map(m => ({ name: m.name, insn: m.insn, wasm_insn: m.wasm_insn, jit_insn: m.jit_insn })),
             functions: (r.wasm_functions || []).slice(0, 500) }));
     }
     const first = b => counted[b.name].find(r => r.ok && r.end && r.end.wasm_insn !== undefined);
-    say("\nExact work to each mark: the guest's instructions, the core's WebAssembly instructions (M), and per guest instruction");
-    say("  " + "build".padEnd(12) + "mark".padEnd(14) + "guest M".padStart(10) + "core M".padStart(12) + "per insn".padStart(10) + "  runs agree" + (builds.length > 1 ? "   core vs " + builds[0].name : ""));
+    say("\nExact work to each mark: the guest's instructions, the WebAssembly instructions (M) of the core and of the generated");
+    say("code, and both per guest instruction");
+    say("  " + "build".padEnd(12) + "mark".padEnd(14) + "guest M".padStart(10) + "core M".padStart(12) + "generated M".padStart(13) + "per insn".padStart(10) + "  runs agree" + (builds.length > 1 ? "   total vs " + builds[0].name : ""));
     for(const b of builds)
     {
         const r = first(b);
@@ -395,10 +404,12 @@ if(args.count)
         const base_r = first(builds[0]);
         marks.forEach((m, i) => {
             const all = counted[b.name].filter(x => x.ok && x.marks[i]);
-            const agree = all.every(x => x.marks[i].wasm_insn === r.marks[i].wasm_insn && x.marks[i].insn === r.marks[i].insn);
-            const vs = b !== builds[0] && base_r ? ((r.marks[i].wasm_insn / base_r.marks[i].wasm_insn - 1) * 100) : null;
+            const total = x => x.wasm_insn + (x.jit_insn || 0);
+            const agree = all.every(x => x.marks[i].wasm_insn === r.marks[i].wasm_insn && x.marks[i].jit_insn === r.marks[i].jit_insn && x.marks[i].insn === r.marks[i].insn);
+            const vs = b !== builds[0] && base_r ? ((total(r.marks[i]) / total(base_r.marks[i]) - 1) * 100) : null;
             say("  " + b.name.padEnd(12) + m.name.slice(0, 13).padEnd(14) + (r.marks[i].insn / 1e6).toFixed(3).padStart(10) + (r.marks[i].wasm_insn / 1e6).toFixed(1).padStart(12) +
-                (r.marks[i].wasm_insn / r.marks[i].insn).toFixed(2).padStart(10) + (agree ? "  yes" : "  NO (" + all.map(x => x.marks[i].wasm_insn).join(", ") + ")").padEnd(13) +
+                ((r.marks[i].jit_insn || 0) / 1e6).toFixed(1).padStart(13) +
+                (total(r.marks[i]) / r.marks[i].insn).toFixed(2).padStart(10) + (agree ? "  yes" : "  NO (" + all.map(x => total(x.marks[i])).join(", ") + ")").padEnd(13) +
                 (vs === null ? "" : "   " + (vs > 0 ? "+" : "") + vs.toFixed(3) + " %"));
         });
     }
