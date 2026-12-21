@@ -71,6 +71,17 @@ const wasm = { modules: 0, bytes: 0, sync_ms: 0 };
                 fs.writeFileSync(path.join(process.env.V86_DUMP_WASM, wasm.modules + ".wasm"), new Uint8Array(code.buffer || code, code.byteOffset || 0, size(code)));
             }
         }
+        if(opt.deterministic && !(code instanceof Module))
+        {
+            // (deterministic: compiled now, handed over by a promise that is already resolved: the generated code is
+            // there after the current slice of the main loop, which ends at the same guest instruction on every run of
+            // the virtual clock, instead of whenever the engine's background compile finishes)
+            const t = real_now();
+            const module = new Module(code);
+            const instance = new WebAssembly.Instance(module, imports);
+            wasm.sync_ms += real_now() - t;
+            return Promise.resolve({ module, instance });
+        }
         return instantiate.call(WebAssembly, code, imports);
     };
     WebAssembly.Module = new Proxy(Module, {
@@ -245,6 +256,23 @@ function crypto_hash(text)
     return (h >>> 0).toString(16);
 }
 
+// The exact count of the core's own work (a core instrumented by tools/wasm-count: an i64 counter per function,
+// exported as __count_<index>): the WebAssembly instructions it executed, the same on every run of the same work
+let count_globals = null;
+function wasm_counted()
+{
+    if(count_globals === null)
+    {
+        const ex = emulator && emulator.v86 && emulator.v86.cpu && emulator.v86.cpu.wm && emulator.v86.cpu.wm.exports;
+        if(!ex) return undefined;
+        count_globals = Object.keys(ex).filter(k => k.startsWith("__count_")).map(k => [k, ex[k]]);
+    }
+    if(!count_globals.length) return undefined;
+    let total = 0n;
+    for(const [, g] of count_globals) total += g.value;
+    return Number(total);
+}
+
 function snapshot(name)
 {
     const all = process.cpuUsage(cpu0), main = process.threadCpuUsage(thread0);
@@ -254,6 +282,7 @@ function snapshot(name)
         cpu_main: (main.user + main.system) / 1e6,
         cpu_all: (all.user + all.system) / 1e6,
         insn: instructions(),
+        wasm_insn: wasm_counted(),
         idle: (VIRTUAL ? skipped_ms : idle_ms) / 1000,
         modules: wasm.modules, wasm_bytes: wasm.bytes, wasm_sync: wasm.sync_ms / 1000,
         draw: opt.check_draw ? check_draw() : undefined,
@@ -304,6 +333,14 @@ async function finish(ok, error)
         fs.writeFileSync(opt.profile, JSON.stringify(profile));
     }
     const cpu = emulator.v86.cpu, ex = cpu.wm.exports;
+    if(wasm_counted() !== undefined)
+    {
+        // the counted work by function (names: tools/wasm-count's <core>.json beside the core)
+        let names = {};
+        try { names = JSON.parse(fs.readFileSync(opt.wasm + ".json", "utf8")); } catch(e) {}
+        result.wasm_functions = count_globals.map(([k, g]) => [names[k] || k, Number(g.value)]).filter(f => f[1] > 0)
+            .sort((a, b) => b[1] - a[1]);
+    }
     if(opt.arch !== "x86_64" && ex["get_jit_config"])
     {
         const g = i => ex["get_jit_config"](i) >>> 0;

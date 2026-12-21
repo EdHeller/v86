@@ -80,6 +80,33 @@ Findings so far (Alpine 3.24 to login, 5.3 billion guest instructions on either 
   mov to and from segment registers, syscall, bsr. Interpreted outside compiled code: 47 M (code that is not hot
   yet).
 
+## Exact work: counts that don't jitter (`--count`)
+
+Times on a shared host wander: CPU time of the same boot differs by 10-25 % from run to run, so a 1-2 % change
+cannot be seen in it. `--count` measures the work instead, exactly:
+
+    node tools/profile/profile.mjs --bzimage images/buildroot-bzimage68.bin \
+        --cmdline "console=ttyS0 tsc=reliable mitigations=off random.trust_cpu=on" --mark shell="~%" \
+        --no-profile --count --wasm old=/tmp/old.wasm --wasm new=build/v86.wasm
+
+- **tools/wasm-count** (a small Rust tool, built on first use into `build/release/wasm-count`) copies a core and
+  adds a counter to every function: each straight-line run of instructions adds its length as it starts, so the
+  counter is the exact number of the core's WebAssembly instructions executed. The counters are exported globals
+  (`__count_<index>`) with the function names in `<core>.json`.
+- **`--deterministic`** (implied by `--count`'s runs) makes the run itself repeatable: on the virtual clock the guest's
+  time follows its instructions and randomness is seeded already; what was left was the JIT, whose modules arrived
+  whenever the engine's background compile finished. Now they are compiled at once and handed over after the current
+  slice of the main loop, which ends at the same guest instruction on every run.
+- The report: per mark the guest's instructions, the core's instructions and their ratio, whether the runs agree
+  (they must: `yes`), and against the first build the change in percent, to 0.001 %; then the core's work by
+  function and, for the other builds, the functions whose work changed most.
+
+Measured: three counted boots of buildroot to the shell all executed 635,827,958 guest and 29,256,748,061 core
+instructions while their CPU time spread 13 %.
+
+Not counted (yet): the generated (JIT) modules' own instructions; the work that generates them and the calls they
+make into the core are. The counted runs are about 2x slower and are not timed.
+
 ## The counters of the profiler build
 
 v86 has a built-in profiler, which instruments generated code to count certain

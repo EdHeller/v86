@@ -53,6 +53,14 @@
 //   --count-crossings        count the calls from the core into JavaScript (port I/O, MMIO, the timer pass), and
 //                            the ports behind them
 //   --runs N                 timing runs per build (default 0); --no-profile leaves the profiled run out
+//   --count                  the exact work, immune to the host's jitter: each build instrumented by tools/wasm-count
+//                            (every WebAssembly instruction the core executes counted, per function) and run
+//                            --deterministic (--count-runs N times, default 2: they must agree exactly); reported per
+//                            mark, against the first build, and by function. The counted runs are ~2x slower and
+//                            not timed; generated (JIT) code is not counted, the work that generates and runs it is
+//   --deterministic          the JIT's modules compiled at once and handed over after the current slice (instead of
+//                            when the engine's background compile finishes): with the virtual clock, every run of a
+//                            build executes exactly the same guest and core instructions
 //   --pin N                  run the guest's process on CPU N only (taskset); --node-flags "..." flags for node,
 //                            e.g. --single-threaded (no compiler threads) to see what the engine's tiering adds
 //   --clock virtual|real     see above; --mips N the virtual clock's rate
@@ -66,14 +74,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import url from "node:url";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { analyze, format } from "./analyze.mjs";
 
 const here = path.dirname(url.fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
 
 const multi = new Set(["wasm", "mark", "screen-mark", "insn-mark", "send", "keys", "jit-config", "plugin"]);
-const flags = new Set(["no-profile", "help", "step-profile", "count-crossings", "frames", "check-draw"]);
+const flags = new Set(["no-profile", "help", "step-profile", "count-crossings", "frames", "check-draw", "deterministic", "count"]);
 const args = {};
 const order = [];       // (the marks keep the order of the command line, whatever their kind)
 for(let i = 2; i < process.argv.length; i++)
@@ -140,7 +148,7 @@ const base = {
     cdrom: abs(args.cdrom), hda: abs(args.hda), fda: abs(args.fda), bzimage: abs(args.bzimage), initrd: abs(args.initrd),
     state: abs(args.state), cmdline: args.cmdline, hda_mb: +args["hda-mb"] || 0,
     memory: +args.memory || 512, timeout: +args.timeout || 600, interval: +args.interval || 200,
-    marks, stat_names, guest_profile: !!args["guest-map"], step_profile: !!args["step-profile"], count_crossings: !!args["count-crossings"], frames: !!args["frames"], check_draw: !!args["check-draw"],
+    marks, stat_names, guest_profile: !!args["guest-map"], step_profile: !!args["step-profile"], count_crossings: !!args["count-crossings"], frames: !!args["frames"], check_draw: !!args["check-draw"], deterministic: !!args["deterministic"],
     jit_config: Object.fromEntries((args["jit-config"] || []).map(split)),
     dump_mem: args["dump-mem"] ? path.resolve(args["dump-mem"].split("@")[0]) + "@" + args["dump-mem"].split("@")[1] : undefined,
     watch_page: args["watch-page"] ? parseInt(args["watch-page"], 16) : undefined,
@@ -347,6 +355,69 @@ if(runs > 0)
             const v = with_counters.map(b => med(b, k));
             const change = with_counters.length > 1 && v[0] ? ((v[v.length - 1] / v[0] - 1) * 100) : 0;
             say("  " + v.map(x => String(x).padStart(14)).join("") + (with_counters.length > 1 ? ((change > 0 ? "+" : "") + change.toFixed(1) + " %").padStart(10) : "") + "  " + k);
+        }
+    }
+}
+
+// 3. the exact work (--count)
+if(args.count)
+{
+    const tool = path.join(root, "build/release/wasm-count");
+    if(!fs.existsSync(tool))
+    {
+        say("\n(building tools/wasm-count)");
+        execFileSync("cargo", ["build", "--release", "-q", "--manifest-path", path.join(root, "tools/wasm-count/Cargo.toml")], { stdio: "inherit" });
+    }
+    const count_runs = Math.max(1, +args["count-runs"] || 2);
+    say("\n==== exact work: each build instrumented (tools/wasm-count), " + count_runs + " deterministic runs ====");
+    const counted = {};
+    for(const b of builds)
+    {
+        const wasm = path.join(out_dir, b.name + "-count.wasm");
+        execFileSync(tool, [b.wasm, wasm], { stdio: ["ignore", "ignore", "inherit"] });
+        counted[b.name] = [];
+        for(let i = 0; i < count_runs; i++)
+        {
+            const r = await run({ ...b, wasm }, { deterministic: true });
+            counted[b.name].push(r);
+            say("  " + b.name.padEnd(12) + describe_run(r) + "   " + (r.end && r.end.wasm_insn !== undefined ? (r.end.wasm_insn / 1e9).toFixed(4) + " G core instructions" : "no counts"));
+        }
+        report.builds[b.name].count = counted[b.name].map(r => ({ ok: r.ok, marks: r.marks.map(m => ({ name: m.name, insn: m.insn, wasm_insn: m.wasm_insn })),
+            functions: (r.wasm_functions || []).slice(0, 500) }));
+    }
+    const first = b => counted[b.name].find(r => r.ok && r.end && r.end.wasm_insn !== undefined);
+    say("\nExact work to each mark: the guest's instructions, the core's WebAssembly instructions (M), and per guest instruction");
+    say("  " + "build".padEnd(12) + "mark".padEnd(14) + "guest M".padStart(10) + "core M".padStart(12) + "per insn".padStart(10) + "  runs agree" + (builds.length > 1 ? "   core vs " + builds[0].name : ""));
+    for(const b of builds)
+    {
+        const r = first(b);
+        if(!r) { say("  " + b.name.padEnd(12) + "no counted run"); continue; }
+        const base_r = first(builds[0]);
+        marks.forEach((m, i) => {
+            const all = counted[b.name].filter(x => x.ok && x.marks[i]);
+            const agree = all.every(x => x.marks[i].wasm_insn === r.marks[i].wasm_insn && x.marks[i].insn === r.marks[i].insn);
+            const vs = b !== builds[0] && base_r ? ((r.marks[i].wasm_insn / base_r.marks[i].wasm_insn - 1) * 100) : null;
+            say("  " + b.name.padEnd(12) + m.name.slice(0, 13).padEnd(14) + (r.marks[i].insn / 1e6).toFixed(3).padStart(10) + (r.marks[i].wasm_insn / 1e6).toFixed(1).padStart(12) +
+                (r.marks[i].wasm_insn / r.marks[i].insn).toFixed(2).padStart(10) + (agree ? "  yes" : "  NO (" + all.map(x => x.marks[i].wasm_insn).join(", ") + ")").padEnd(13) +
+                (vs === null ? "" : "   " + (vs > 0 ? "+" : "") + vs.toFixed(3) + " %"));
+        });
+    }
+    // where the core's work goes, and (between builds) where it changed
+    const fns = r => new Map(r.wasm_functions || []);
+    const base_r = first(builds[0]);
+    if(base_r)
+    {
+        const total = base_r.end.wasm_insn;
+        say("\nThe core's work by function (" + builds[0].name + ", to the last mark)");
+        for(const [name, n] of (base_r.wasm_functions || []).slice(0, top)) say("  " + (n / 1e6).toFixed(1).padStart(11) + " M" + (100 * n / total).toFixed(1).padStart(6) + " %  " + name);
+        for(const b of builds.slice(1))
+        {
+            const r = first(b);
+            if(!r) continue;
+            const a = fns(base_r), c = fns(r);
+            const diff = [...new Set([...a.keys(), ...c.keys()])].map(k => [k, (c.get(k) || 0) - (a.get(k) || 0)]).filter(d => d[1]).sort((x, y) => Math.abs(y[1]) - Math.abs(x[1]));
+            say("\nWhere " + b.name + "'s core work differs from " + builds[0].name + "'s (M instructions, to the last mark)");
+            for(const [name, d] of diff.slice(0, top)) say("  " + ((d > 0 ? "+" : "") + (d / 1e6).toFixed(1)).padStart(12) + " M  " + name);
         }
     }
 }

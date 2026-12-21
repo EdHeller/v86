@@ -1,0 +1,16 @@
+[package]
+name = "wasm-count"
+version = "0.1.0"
+publish = false
+edition = "2021"
+
+# Instruments a WebAssembly module so that it counts the instructions it executes, per function, exactly: the same
+# numbers on every run and every machine (tools/profile/profile.mjs --count; docs/profiling.md).
+#   cargo run --release --manifest-path tools/wasm-count/Cargo.toml -- build/v86.wasm build/v86-count.wasm
+
+[workspace]
+
+[dependencies]
+wasmparser = "0.264.0"
+wasm-encoder = { version = "0.264.0", features = ["wasmparser"] }
+rustc-demangle = "0.1.28"
