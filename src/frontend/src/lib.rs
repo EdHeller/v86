@@ -19,6 +19,7 @@ mod ide;
 mod input;
 mod net;
 mod screen;
+mod sound;
 mod state;
 mod virtio;
 
@@ -152,6 +153,9 @@ pub struct Machine {
     /// send_text's keys still to type (each key's scan codes), and when the next one is due
     typing: std::collections::VecDeque<Vec<u8>>,
     next_key: f64,
+    /// the sound and the core's other events (src/frontend/src/sound.rs), and whether there is an SB16
+    sound: sound::Sound,
+    sound_present: bool,
 }
 
 #[wasm_bindgen]
@@ -203,7 +207,7 @@ impl Machine {
             jit_in_flight: Default::default(), core_hash: state::hash(&core_bytes.to_vec()) });
 
         let mut machine = Machine { core: shared, _imports: closures, serial: Vec::new(), display: screen::Display::new(), keys_down: Vec::new(), mouse_pending: false,
-            typing: Default::default(), next_key: 0.0 };
+            typing: Default::default(), next_key: 0.0, sound: Default::default(), sound_present: false };
         machine.setup(&config)?;
         Ok(machine)
     }
@@ -212,6 +216,7 @@ impl Machine {
     /// @return milliseconds until the machine wants to run again
     pub fn run_slice(&mut self) -> f64 {
         let t = self.call("main_loop", &[]).as_f64().unwrap_or(0.0);
+        self.drain_events();
         self.drain_serial();
         self.sync_screen();
         self.flush_mouse();
@@ -423,6 +428,10 @@ impl Machine {
         }
         if get(config, "virtio_rng").as_bool() == Some(true) {
             self.core.borrow().as_ref().unwrap().virtio_rng_setup().map_err(|e| JsValue::from_str(&e))?;
+        }
+        // the SB16 (sound: false leaves it out)
+        if get(config, "sound").as_bool() != Some(false) {
+            self.sound_setup();
         }
         // the VGA (src/vga.js VGAScreen): its planar memory and register ports, the SVGA memory
         self.call("vga_legacy_init", &[]);

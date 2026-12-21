@@ -4,8 +4,10 @@
 // devices are Rust; this file loads the files, runs the slices, passes the browser's events on and puts what the
 // machine draws in the page.
 //
+// Sound: the PC speaker as a square wave and the SB16's samples, played with WebAudio (unless disable_speaker).
+//
 // Not there (yet): async (partly loaded) disks and split images, saved states of the JavaScript emulator
-// (initial_state), multiboot kernels, ACPI, sound, wisp relays, changing or ejecting disks at run time.
+// (initial_state), multiboot kernels, ACPI, wisp relays, changing or ejecting disks at run time.
 
 /** @const */
 const FRONT_END = "build/frontend/v86_front.js";
@@ -180,10 +182,60 @@ RustV86.prototype.run_slice = function()
     else { this.timer = -1; this.channel.port2.postMessage(0); }
 };
 
+// --- sound ---
+
+/** (on the first run: browsers start audio only after the user did something, as the start button) */
+RustV86.prototype.start_sound = function()
+{
+    const AudioContext = window.AudioContext || window["webkitAudioContext"];
+    if(this.audio || this.options.disable_speaker || !AudioContext) return;
+    const context = new AudioContext();
+    const master = context.createGain();
+    master.connect(context.destination);
+    const beep = context.createGain();
+    beep.gain.value = 0;
+    beep.connect(master);
+    const oscillator = context.createOscillator();
+    oscillator.type = "square";
+    oscillator.connect(beep);
+    oscillator.start();
+    this.audio = { context, master, beep, oscillator, next_time: 0, tone: -1 };
+    this.audio_timer = setInterval(() => this.play_sound(), 10);
+};
+
+RustV86.prototype.play_sound = function()
+{
+    const a = this.audio, m = this.machine;
+    if(!a || !m || !this.running) return;
+    const [tone, , rate] = m["sound_state"]();
+    if(tone !== a.tone)
+    {
+        a.tone = tone;
+        if(tone > 0) a.oscillator.frequency.setValueAtTime(Math.min(tone, a.oscillator.frequency.maxValue), a.context.currentTime);
+        a.beep.gain.setValueAtTime(tone > 0 ? 0.25 : 0, a.context.currentTime);
+    }
+    // the SB16's samples, one buffer after another (at most 200 ms ahead)
+    if(a.next_time - a.context.currentTime > 0.2) return;
+    const samples = m["dac_take"]();
+    const n = samples.length / 2;
+    if(!n || !(rate > 0)) return;
+    const buffer = a.context.createBuffer(2, n, rate);
+    buffer.copyToChannel(samples.subarray(0, n), 0);
+    buffer.copyToChannel(samples.subarray(n), 1);
+    const source = a.context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(a.master);
+    a.next_time = Math.max(a.next_time, a.context.currentTime + 0.02);
+    source.start(a.next_time);
+    a.next_time += n / rate;
+};
+
 RustV86.prototype.run = async function()
 {
     if(!this.machine || this.running) return;
     this.running = true;
+    this.start_sound();
+    if(this.audio) this.audio.context.resume();
     this.emit("emulator-started");
     if(!this.timer) this.run_slice();
 };
@@ -192,6 +244,7 @@ RustV86.prototype.stop = async function()
 {
     if(!this.running) return;
     this.running = false;
+    if(this.audio) this.audio.context.suspend();
     this.emit("emulator-stopped");
 };
 
@@ -203,6 +256,7 @@ RustV86.prototype.destroy = async function()
     this.running = false;
     this.destroyed = true;
     if(this.socket) this.socket.close();
+    if(this.audio) { clearInterval(this.audio_timer); this.audio.context.close(); }
     for(const [target, type, f, opts] of this.dom_listeners || []) target.removeEventListener(type, f, opts);
     if(this.frame_request) cancelAnimationFrame(this.frame_request);
 };
