@@ -699,6 +699,35 @@ a boot):
 6. state save/restore in Rust
 7. the page API, vm.html/index.html switched; then the V86-compatible branch
 
+Status and remaining work (updated 2026-12-21; the dated log under "Progress" has the details):
+- Done: steps 1, 2, 4 and 6 and most of 3. The Rust front end (src/frontend) runs serial, VGA, keyboard, mouse;
+  floppy, IDE, CD, remote, split and zstd disks, disks changed and ejected at run time; NE2000 and virtio-net with
+  fetch, relay, DoH and wisp; virtio-console/-rng/-blk/-9p (an empty filesystem)/-input/-balloon/-snd; SB16 and
+  the PC speaker; multiboot, bzImage and ACPI; its own save format (state.rs); the page facade
+  (src/browser/rust_v86.js). It restores states saved by the JavaScript emulator (js_state.rs) for the core devices.
+- In test (round 15 running): JS-emulator states with virtio devices (restore_virtio: transport and queues,
+  console size, balloon counts, blk image, snd stream, input events). tests/frontend/js_state_virtio.mjs passes
+  with the JIT on and off. Commit when the round passes.
+- Next, in this order:
+  A. 9p, the largest piece (step 5; the site's Arch profile needs it):
+     A1. fs9p.rs loads a base filesystem: `filesystem: { basefs, baseurl }` (lib/filesystem.js load_from_json:
+         the fs.json tree, files fetched from baseurl on first open, zstd-compressed ones decompressed).
+     A2. JS-emulator states with 9p (state[45]): lib/9p.js and lib/filesystem.js set_state, the inode tree,
+         the files' contents and which are not yet fetched.
+     A3. A test: the JS emulator with a 9p filesystem saves; the Rust machine restores it and the guest reads
+         and writes /mnt. Then the Arch profile's saved state boots in the Rust front end.
+  B. USB, HD Audio and TPM: the front end has no such devices yet (usb_transaction is a stub), so their
+     JS-emulator states are an error. Port the devices only if a profile needs them, then their states.
+  C. Step 7: the page API, and index.html/vm.html switched to the Rust front end (rust_v86.js). Profile by profile
+     against the JavaScript emulator; whatever a profile uses and the front end lacks goes on this list.
+  D. The `Vibe-Claude-rust-only-v86api` branch: the V86 class (src/browser/starter.js: options, methods, events)
+     in Rust, so existing pages run unchanged.
+  E. Open issues: the rare hang in tests/api/state.js after a restore (since 2026-12-16; save at a fixed guest
+     point and compare each module's state); the 88 Closure Compiler errors in build/v86_all.js (older than the
+     port).
+- How each step is tested: tools/port/round.sh (builds, a buildroot boot, every tests/frontend test and
+  variants, tools/port/suites.sh). Commit and push only a step whose round passes; otherwise revert and log why.
+
 Progress (branch `Vibe-Claude-rust-only`):
 - 2026-12-16 ba37d2eb boot setup into the core (src/rust/cpu/boot.rs: kernel.js, fw_cfg items and files, option
   ROMs); 71520d1d CMOS setup and BIOS loading; 22c50801 the core's event queue (src/rust/cpu/events.rs, drained by
@@ -1077,3 +1106,11 @@ Progress (branch `Vibe-Claude-rust-only`):
   moved from the scratchpad to tools/port/ (round.sh, suites.sh; output in build/port). In progress, not yet tested:
   JS states with virtio devices (tools/port/wip-virtio-js-state.patch: transport fields, console size, balloon
   counts, blk image, snd stream, input events); 9p, USB, HD audio, TPM states still give an error.
+- 2026-12-21: JS-emulator states with virtio devices: the WIP patch applied (virtio.rs virtio_find, virtio_set_transport,
+  virtio_console_size, virtio_input_select; js_state.rs restore_virtio after restore_cpu; an error only for 9p, USB,
+  HD Audio, TPM, and for a virtio device this machine lacks). New tests/frontend/js_state_virtio.mjs: the JS emulator
+  boots buildroot with virtio-console, -balloon and -blk, writes /dev/hvc0 and /dev/vda, fills the balloon to 5000
+  pages and saves (54.6 MB); the Rust machine restores it: the blk image with the write, the balloon at 5000/5000, the
+  shell answers, /dev/vda reads back, /dev/hvc0 written, the balloon emptied. Passes with JIT on and off. Added to
+  tools/port/round.sh; round 15 running. The plan's "Status and remaining work" block rewritten (A 9p with basefs and
+  states, B USB/HD Audio/TPM, C the page switch, D the V86 API branch, E open issues).

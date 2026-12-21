@@ -87,49 +87,27 @@ The Rust front end runs these:
 
 The last pushed commit is ece8f421, which restores JS-emulator saved states. Everything passed on it in round 14.
 
-## The step in progress (not committed)
+## The step in progress
 
-**Restoring JS-emulator states that contain virtio devices.** The work in progress is saved in
-`tools/port/wip-virtio-js-state.patch`. It builds, but it is **untested**. Apply it with:
+**Restoring JS-emulator states that contain virtio devices.** The patch `tools/port/wip-virtio-js-state.patch` is
+applied to the working tree (`virtio.rs`, `js_state.rs`), and the new test `tests/frontend/js_state_virtio.mjs`
+passes with the JIT on and off. It is in `tools/port/round.sh`. Round 15 was started to check everything.
 
-```bash
-git apply tools/port/wip-virtio-js-state.patch
-```
+- If that round passed (all lines `exit 0`, suites as above): commit and push, delete the patch file, and change
+  this section.
+- If the working tree is clean and the patch is still in `tools/port/`, the container was replaced: apply the patch,
+  re-create the test from the description in plan.md (log line "JS-emulator states with virtio devices"), and run
+  the round again.
 
-What the patch does:
-- **`virtio.rs`** gets new `Core` methods:
-  - `virtio_find(kind)` and `virtio_set_transport(...)`. The second maps `VirtIO.get_state`: ten fields followed by
-    the queues, each `VirtQueue` being ten numbers. Note that `F_ISR` is index 15 in the core, while it is state[8]
-    in the JS state.
-  - `virtio_console_size` and `virtio_input_select`.
-- **`js_state.rs`**:
-  - The error now applies only to 9p (state index 45), USB (95), HD audio (96) and TPM (101).
-  - A state with a virtio device that this machine lacks is an error, checked before anything is written.
-  - `restore_virtio()` runs after `restore_cpu`, because virtio-snd reads guest memory. It handles:
-    - console: rows and cols;
-    - balloon: num_pages and actual;
-    - blk: a SyncBuffer image;
-    - snd: `virtio_snd_load` through `virtio_scratch` as f64 values;
-    - input: select, subsel and pending events, through `virtio_input_load`.
+## What remains after that
 
-Still to do for this step:
-1. Add a test: `tests/frontend/js_state.mjs`, or a new `js_state_virtio.mjs`. The JS emulator should boot with
-   virtio-console (and/or virtio-net, balloon, input) and save. The Rust machine, created with the same devices,
-   restores that state and the guest keeps working.
-   - The JS emulator's options are `virtio_console: true`, `net_device: { type: "virtio" }`, `virtio_balloon: true`.
-   - For the Rust front end's matching config keys, see `src/frontend/src/lib.rs` create().
-2. Run `tools/port/round.sh`. Add the new test to its list. If everything passes, commit and push; then delete the
-   patch file and update this file and plan.md.
-
-## What remains after that (rough order)
-
-1. **9p in JS states** (state[45]). This means porting `lib/9p.js` and `lib/filesystem.js` set_state, including the
-   inode tree, into `src/frontend/src/fs9p.rs`. It's the biggest piece, and the site's Arch profile needs it.
-2. USB, HD audio and TPM in JS states, if they're wanted.
-3. Task #5: the page API and switching `index.html`/vm.html over to the Rust front end.
-4. Task #6: the `Vibe-Claude-rust-only-v86api` branch, with the exact V86 API (src/browser/starter.js) in Rust.
-5. Task #7: a rare hang in tests/api/state.js after restore.
-6. Task #8: the 88 Closure errors in build/v86_all.js. They were already there before the port.
+See plan.md, "Plan: v86 in Rust only", the block "Status and remaining work". In short:
+- **A. 9p.** Load a base filesystem (`filesystem: { basefs, baseurl }`), then restore 9p from JS states (state[45]),
+  then test it with the site's Arch profile. This is the biggest piece.
+- **B. USB, HD Audio and TPM.** The front end has none of these devices yet. Port them only if a profile needs them.
+- **C. The page API**, and index.html/vm.html switched to the Rust front end, profile by profile.
+- **D. The `Vibe-Claude-rust-only-v86api` branch**, with the exact V86 API in Rust.
+- **E. Open issues:** the rare hang in tests/api/state.js after a restore; the 88 Closure errors (older than the port).
 
 ## Scheduled tasks
 
