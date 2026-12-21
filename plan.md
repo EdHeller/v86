@@ -710,7 +710,7 @@ Status and remaining work (updated 2026-12-21; the dated log under "Progress" ha
   with the JIT on and off.
 - Next, in this order:
   A. 9p, the largest piece (step 5; the site's Arch profile needs it):
-     A1. fs9p.rs loads a base filesystem: `filesystem: { basefs, baseurl }` (lib/filesystem.js load_from_json:
+     A1. (done 2026-12-21) fs9p.rs loads a base filesystem: `filesystem: { basefs, baseurl }` (lib/filesystem.js load_from_json:
          the fs.json tree, files fetched from baseurl on first open, zstd-compressed ones decompressed).
      A2. JS-emulator states with 9p (state[45]): lib/9p.js and lib/filesystem.js set_state, the inode tree,
          the files' contents and which are not yet fetched.
@@ -1115,3 +1115,4 @@ Progress (branch `Vibe-Claude-rust-only`):
   tools/port/round.sh; round 15 running. The plan's "Status and remaining work" block rewritten (A 9p with basefs and
   states, B USB/HD Audio/TPM, C the page switch, D the V86 API branch, E open issues).
 - 2026-12-21: Round 15 passed (all builds, buildroot 2.6 s / 635 M, 27 front-end runs exit 0, suites pass): the virtio JS-state step committed; the patch file deleted.
+- 2026-12-21: A1 done: the Rust front end's 9p base filesystem (filesystem: { basefs, baseurl }; basefs the JSON, a URL or { url }, fetched in create). fs9p.rs loads the tree through the core's fs9p_load (lib/filesystem.js LoadRecursive) and sets the used size; a file still at baseurl is fetched (baseurl/<sha256>, .zst decompressed by the core's zstd, 3 tries) when the guest reads it, writes it or changes its size: the request waits (fs9p_run resumes it at that step) and every request waiting for the same file shares one fetch; the file is then STATUS_OK and kept like any other. Machine.load_file(path) (a promise) for the page; rust_v86.js passes basefs/baseurl and awaits load_file in read_file. tests/frontend/fs9p_base.mjs (its own HTTP server): the tree listed with nothing fetched, a file read (fetched once), a symlink, a zstd file's md5, an append, a file fetched for the page, an untouched file never fetched; JIT on and off. Round 16: all builds, buildroot 3.4 s (636 M), 28 front-end runs exit 0, suites pass.

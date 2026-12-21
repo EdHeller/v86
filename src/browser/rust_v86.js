@@ -164,7 +164,8 @@ RustV86.prototype.init = async function()
         ...files,
         "cmdline": o.cmdline,
         "disable_jit": !!o.disable_jit,
-        "filesystem": !!o.filesystem,
+        "filesystem": o.filesystem && (o.filesystem.basefs || o.filesystem.baseurl) ?
+            { "basefs": o.filesystem.basefs, "baseurl": o.filesystem.baseurl } : !!o.filesystem,
         "net": !!relay,
         "net_relay": !!relay_socket,
         "wisp_url": wisp,
@@ -521,6 +522,7 @@ RustV86.prototype.create_file = async function(file, data)
 
 RustV86.prototype.read_file = async function(file)
 {
+    await this.machine["load_file"](file);
     const data = this.machine["read_file"](file);
     if(!data) throw new Error("File not found");
     return data;

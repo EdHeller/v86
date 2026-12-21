@@ -178,7 +178,7 @@ pub(crate) async fn fetch_range(url: &str, start: u64, end: u64) -> Result<Vec<u
 }
 
 /// The whole file at `url`
-async fn fetch_all(url: &str) -> Result<Vec<u8>, JsValue> {
+pub(crate) async fn fetch_all(url: &str) -> Result<Vec<u8>, JsValue> {
     let fetch: Function = get(&js_sys::global(), "fetch").dyn_into()?;
     let response = JsFuture::from(fetch.call1(&JsValue::NULL, &url.into())?.dyn_into::<Promise>()?).await?;
     let status = get(&response, "status").as_f64().unwrap_or(0.0) as u32;

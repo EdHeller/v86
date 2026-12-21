@@ -89,7 +89,9 @@ JS-emulator states with virtio devices are restored too (round 15 passed).
 
 ## The step in progress
 
-None. The last step, JS-emulator states with virtio devices, passed round 15 and is pushed. Take A1 next (below).
+A2: 9p in JS-emulator states. `restore_9p` in `src/frontend/src/js_state.rs` and the test
+`tests/frontend/js_state_9p.mjs` are written but not yet committed or tested. If the working tree lost them, start
+A2 again from plan.md. A1 (the base filesystem) is done.
 
 ## What remains after that
 

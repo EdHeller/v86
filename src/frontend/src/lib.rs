@@ -223,7 +223,17 @@ impl Machine {
             let v = get(&config, name);
             ide_images.push(if v.is_undefined() || v.is_null() { None } else { Some(ide::image_from_config(&machine.core, name, &v).await?) });
         }
-        machine.setup(&config, ide_images)?;
+        // the 9p base filesystem's JSON (filesystem.basefs: the JSON, a URL of it, or { url })
+        let mut basefs = get(&get(&config, "filesystem"), "basefs");
+        if basefs.is_object() && !get(&basefs, "url").is_undefined() {
+            basefs = get(&basefs, "url");
+        }
+        if let Some(url) = basefs.as_string() {
+            let bytes = ide::fetch_all(&url).await?;
+            basefs = js_sys::JSON::parse(&String::from_utf8_lossy(&bytes))?;
+        }
+        let basefs = if basefs.is_object() { Some(basefs) } else { None };
+        machine.setup(&config, ide_images, basefs)?;
         Ok(machine)
     }
 
@@ -379,7 +389,7 @@ impl Machine {
     }
 
     /// What src/cpu.js CPU (constructor) and CPU.init do for a machine with a serial console
-    fn setup(&mut self, config: &JsValue, ide_images: Vec<Option<ide::Image>>) -> Result<(), JsValue> {
+    fn setup(&mut self, config: &JsValue, ide_images: Vec<Option<ide::Image>>, basefs: Option<JsValue>) -> Result<(), JsValue> {
         let bytes = |name: &str| -> Option<Vec<u8>> {
             let v = get(config, name);
             if v.is_undefined() || v.is_null() { None } else { Some(Uint8Array::new(&v).to_vec()) }
@@ -529,9 +539,12 @@ impl Machine {
             let readonly = get(config, "virtio_blk_readonly").as_bool() == Some(true);
             self.core.borrow().as_ref().unwrap().virtio_blk_setup(image, readonly).map_err(|e| JsValue::from_str(&e))?;
         }
-        // the 9p filesystem (filesystem: true)
-        if get(config, "filesystem").as_bool() == Some(true) {
-            self.core.borrow().as_ref().unwrap().fs9p_setup().map_err(|e| JsValue::from_str(&e))?;
+        // the 9p filesystem (filesystem: true, or { basefs, baseurl }; basefs fetched in create)
+        let filesystem = get(config, "filesystem");
+        if filesystem.as_bool() == Some(true) || filesystem.is_object() {
+            let baseurl = get(&filesystem, "baseurl").as_string();
+            let shared = Rc::downgrade(&self.core);
+            self.core.borrow().as_ref().unwrap().fs9p_setup(shared, basefs.as_ref(), baseurl).map_err(|e| JsValue::from_str(&e))?;
         }
         if get(config, "virtio_rng").as_bool() == Some(true) {
             self.core.borrow().as_ref().unwrap().virtio_rng_setup().map_err(|e| JsValue::from_str(&e))?;
