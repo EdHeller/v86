@@ -294,6 +294,34 @@ impl Machine {
         self.core.borrow().as_ref().unwrap().reboot();
     }
 
+    /// A disk into floppy drive 0 or 1 at run time (src/browser/starter.js set_fda): whether a format fits it
+    pub fn set_floppy(&self, drive: usize, image: &[u8]) -> bool {
+        self.core.borrow().as_ref().unwrap().insert_disk(drive & 1, image.to_vec(), false).is_some()
+    }
+
+    /// The disk out of floppy drive 0 or 1 (src/browser/starter.js eject_fda)
+    pub fn eject_floppy(&self, drive: usize) { self.core.borrow().as_ref().unwrap().eject_disk(drive & 1); }
+
+    /// The disk in floppy drive 0 or 1, written to as the guest wrote it, or undefined when it is empty
+    pub fn floppy_disk(&self, drive: usize) -> Option<Vec<u8>> { self.core.borrow().as_ref().unwrap().disk(drive & 1) }
+
+    /// Another CD into the CD-ROM drive at run time (src/browser/starter.js set_cdrom): bytes, or { url, size } read
+    /// as the guest needs it
+    pub async fn set_cdrom(&self, image: JsValue) -> Result<(), JsValue> {
+        let image = if let Some(url) = get(&image, "url").as_string() {
+            let size = get(&image, "size").as_f64().ok_or_else(|| JsValue::from_str("cdrom: a url needs its size"))?;
+            ide::remote_image(url, size as u64).await?
+        }
+        else {
+            ide::Image::Bytes(Uint8Array::new(&image).to_vec())
+        };
+        self.core.borrow().as_ref().unwrap().cdrom_set(image);
+        Ok(())
+    }
+
+    /// The CD out of the CD-ROM drive (src/browser/starter.js eject_cdrom)
+    pub fn eject_cdrom(&self) { self.core.borrow().as_ref().unwrap().cdrom_eject(); }
+
     /// The core's memory (WebAssembly.Memory), for tests and debugging
     pub fn core_memory(&self) -> JsValue { self.core.borrow().as_ref().unwrap().memory.clone().into() }
 

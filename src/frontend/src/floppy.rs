@@ -68,6 +68,26 @@ impl Core {
         Some((format as u32 >> 24) as i32)
     }
 
+    /// The disk out of a drive (src/floppy.js eject_disk)
+    pub(crate) fn eject_disk(&self, drive: usize) {
+        let d = self.drive(drive);
+        d.set_index(MAX_TRACK, 0);
+        d.set_index(MAX_HEAD, 0);
+        d.set_index(MAX_SECT, 0);
+        d.set_index(MEDIA_CHANGED, 1);
+        d.set_index(HAS_MEDIA, 0);
+        self.call("fdc_image_size", &[num(drive as f64), num(0.0)]);
+        self.floppies.borrow_mut()[drive] = Vec::new();
+    }
+
+    /// The disk in a drive (src/floppy.js get_buffer), or None when it is empty
+    pub(crate) fn disk(&self, drive: usize) -> Option<Vec<u8>> {
+        if self.drive(drive).get_index(HAS_MEDIA) == 0 {
+            return None;
+        }
+        Some(self.floppies.borrow()[drive].clone())
+    }
+
     /// The core's READ (kind 0: the bytes at offset, to it) or WRITE (kind 1: bytes at data to the image)
     /// (src/floppy.js core_io)
     pub(crate) fn floppy_io(&self, kind: i32, drive: i32, offset: f64, data: u32, length: i32) {

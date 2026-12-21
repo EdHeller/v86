@@ -6,8 +6,7 @@
 //
 // Sound: the PC speaker as a square wave and the SB16's samples, played with WebAudio (unless disable_speaker).
 //
-// Not there (yet): split images, saved states of the JavaScript emulator (initial_state), changing or ejecting disks
-// at run time.
+// Not there (yet): split images, saved states of the JavaScript emulator (initial_state).
 
 /** @const */
 const FRONT_END = "build/frontend/v86_front.js";
@@ -516,13 +515,33 @@ RustV86.prototype.get_instruction_counter = function()
 
 RustV86.prototype.get_instruction_stats = function() { return ""; };
 
-// (disks are given when the machine is made)
-for(const name of ["fda", "fdb"])
+// changing and ejecting disks at run time (src/frontend/src/floppy.rs, ide.rs)
+for(const [drive, name] of ["fda", "fdb"].entries())
 {
-    RustV86.prototype["get_disk_" + name] = function() { return null; };
-    RustV86.prototype["eject_" + name] = function() { console.warn("v86 (Rust): ejecting " + name + " is not supported yet"); };
-    RustV86.prototype["set_" + name] = async function() { console.warn("v86 (Rust): changing " + name + " is not supported yet"); };
+    RustV86.prototype["get_disk_" + name] = function()
+    {
+        const disk = this.machine && this.machine["floppy_disk"](drive);
+        return disk || null;
+    };
+    RustV86.prototype["eject_" + name] = function() { if(this.machine) this.machine["eject_floppy"](drive); };
+    RustV86.prototype["set_" + name] = async function(file)
+    {
+        const bytes = await this.load(file, name, 0, 1);
+        if(!bytes) throw new Error(name + ": no image");
+        if(!this.machine["set_floppy"](drive, bytes)) throw new Error(name + ": no floppy format fits " + bytes.length + " bytes");
+    };
 }
-RustV86.prototype.eject_cdrom = function() { console.warn("v86 (Rust): ejecting the CD-ROM is not supported yet"); };
-RustV86.prototype.set_cdrom = async function() { console.warn("v86 (Rust): changing the CD-ROM is not supported yet"); };
+RustV86.prototype.eject_cdrom = function() { if(this.machine) this.machine["eject_cdrom"](); };
+RustV86.prototype.set_cdrom = async function(file)
+{
+    if(file.url && file.async)
+    {
+        const url = new URL(file.url, location.href).href;
+        await this.machine["set_cdrom"]({ "url": url, "size": file.size || await this.remote_size(file.url) });
+        return;
+    }
+    const bytes = await this.load(file, "cdrom", 0, 1);
+    if(!bytes) throw new Error("cdrom: no image");
+    await this.machine["set_cdrom"](bytes);
+};
 RustV86.prototype.set_serial_container_xtermjs = function() {};

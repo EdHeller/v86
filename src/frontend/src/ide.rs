@@ -26,6 +26,8 @@ const CHANNEL_CURRENT: u32 = 22;
 const CHANNEL_DEVICE_CONTROL: u32 = 23;
 /// struct DriveFields (DRIVE_FIELDS, DRIVE_DOUBLES in src/ide.js)
 const DRIVE_HAS_DISK: u32 = 1;
+const DRIVE_MEDIUM_CHANGED: u32 = 14;
+const MEDIUM_CHANGED_NOT_PRESENT: i32 = 2;
 const DRIVE_DISK_BYTES: u32 = 80;
 
 const ATA_SR_COND: i32 = 0x01;
@@ -316,6 +318,42 @@ impl Core {
         if notify {
             self.call("ide_write_done", &[num(channel as f64), num(drive as f64), num(id as f64)]);
         }
+    }
+
+    /// The CD-ROM drive's (the secondary channel's master) fields: the interface's and the drive's
+    fn cdrom_fields(&self) -> (Int32Array, u32) {
+        let base = self.ide_int("get_ide_addr", &[num(1.0)]);
+        let iface = Int32Array::new_with_byte_offset_and_length(&self.memory.buffer(), base, 11);
+        (iface, self.ide_int("ide_drive_fields", &[num(1.0), num(0.0)]))
+    }
+
+    /// The CD out of the drive, as a user pressing its button (src/ide.js eject)
+    pub(crate) fn cdrom_eject(&self) {
+        if self.ide_drives.borrow_mut()[1][0].image.take().is_none() {
+            return;
+        }
+        let (iface, fields) = self.cdrom_fields();
+        let drive = Int32Array::new_with_byte_offset_and_length(&self.memory.buffer(), fields, 16);
+        drive.set_index(DRIVE_MEDIUM_CHANGED, MEDIUM_CHANGED_NOT_PRESENT);
+        drive.set_index(DRIVE_HAS_DISK, 0);
+        Float64Array::new_with_byte_offset_and_length(&self.memory.buffer(), fields + DRIVE_DISK_BYTES, 1).set_index(0, 0.0);
+        iface.set_index(IFACE_STATUS, ATA_SR_DRDY | ATA_SR_DSC | ATA_SR_DRQ | ATA_SR_COND);
+        self.call("ide_push_irq", &[num(1.0)]);
+    }
+
+    /// Another CD into the drive (src/ide.js set_cdrom)
+    pub(crate) fn cdrom_set(&self, image: Image) {
+        let length = image.len();
+        self.ide_drives.borrow_mut()[1][0].image = Some(image);
+        let (iface, fields) = self.cdrom_fields();
+        let drive = Int32Array::new_with_byte_offset_and_length(&self.memory.buffer(), fields, 16);
+        drive.set_index(DRIVE_HAS_DISK, 1);
+        Float64Array::new_with_byte_offset_and_length(&self.memory.buffer(), fields + DRIVE_DISK_BYTES, 1).set_index(0, length as f64);
+        iface.set_index(IFACE_STATUS, ATA_SR_DRDY | ATA_SR_DSC | ATA_SR_DRQ | ATA_SR_COND);
+        iface.set_index(IFACE_ERROR, ATAPI_SK_UNIT_ATTENTION << 4);
+        self.call("ide_set_geometry", &[num(1.0), num(0.0), JsValue::from_bool(false)]);
+        self.call("ide_push_irq", &[num(1.0)]);
+        drive.set_index(DRIVE_MEDIUM_CHANGED, MEDIUM_CHANGED_NOT_PRESENT);
     }
 
     /// The core tells about a drive: 0 the guest ejected the medium
