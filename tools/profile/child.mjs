@@ -323,13 +323,19 @@ function snapshot(name)
     };
 }
 
-function check()
+// (slice_end: called at the end of a slice of the main loop. --deterministic checks instruction marks only there, a
+// point that is the same on every run, instead of on the poll's timer, which fires at whatever the guest is doing)
+function check(slice_end)
 {
     while(!finished && mark_index < opt.marks.length)
     {
         const m = opt.marks[mark_index];
         let hit = false;
-        if(m.insn !== undefined) hit = instructions() >= m.insn;
+        if(m.insn !== undefined)
+        {
+            if(opt.deterministic && !slice_end) return;
+            hit = instructions() >= m.insn;
+        }
         else if(m.screen) hit = new RegExp(m.re, "m").test(screen_text());
         else
         {
@@ -479,6 +485,7 @@ emulator.add_listener("emulator-ready", async () => {
     v86.yield = function(t, tick)
     {
         instructions();     // (read often enough to see the 32-bit counter wrap)
+        if(opt.deterministic && !finished) check(true);
         if(VIRTUAL)
         {
             // (a timer that is due exactly now reports 0: without a step the halted guest's clock would stand still)

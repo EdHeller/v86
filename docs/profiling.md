@@ -123,6 +123,22 @@ On the machine this was written on, one build against itself (8 rounds): the hos
 interval came out -24.4 % to +5.3 % and the verdict was "not separable: about 1759 rounds for ±1 %". That is what
 `--count` is for: there, the same comparison shows 0.000 %.
 
+## Comparing two revisions in one command, and the determinism test
+
+    tools/profile/compare.sh [revision] [profile.mjs options...]
+
+builds the revision's core in a worktree (`build/compare/<commit>`, kept for next time; default `HEAD`, i.e. the last
+commit against uncommitted changes) and the working tree's, then runs both with `--count` and timing rounds with
+verdicts (by default a buildroot boot to the shell, 5 rounds). `--fail-above P` makes it a regression check: the exit
+status is 2 when the working tree does more than P % more exact work (core and generated code, to the last mark).
+Comparing HEAD with an unchanged working tree here: the timing said "+14.3 %, not separable" (host noise), the exact
+counts said 0.000 %.
+
+`tests/profile/determinism.sh [core.wasm]` boots buildroot three times, counted and deterministic, to 300 M guest
+instructions, and fails unless all three execute exactly the same guest, core and generated instructions (`--count`
+exits with status 3 when the runs disagree). Under `--deterministic` instruction marks (`--insn-mark`) are checked at
+the end of a slice of the main loop, not on the 20 ms poll, so they land at the same point on every run.
+
 ## The counters of the profiler build
 
 v86 has a built-in profiler, which instruments generated code to count certain

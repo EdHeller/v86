@@ -59,10 +59,13 @@
 //   --margin P               two builds are the same when the interval lies inside ±P % (default 1)
 //   --count                  the exact work, immune to the host's jitter: each build instrumented by tools/wasm-count
 //                            (every WebAssembly instruction the core executes counted, per function) and run
-//                            --deterministic (--count-runs N times, default 2: they must agree exactly); reported per
+//                            --deterministic (--count-runs N times, default 2: they must agree exactly, else the exit
+//                            status is 3: a determinism test); reported per
 //                            mark, against the first build, and by function. The counted runs are ~2x slower and
 //                            not timed; generated (JIT) code is counted too (one total, beside the core's): each
 //                            module instrumented as it is made, by the same tool built for wasm32
+//   --fail-above P           with --count: exit with status 2 when a build's exact work (core and generated, to the
+//                            last mark) is more than P % above the first build's (a regression check)
 //   --deterministic          the JIT's modules compiled at once and handed over after the current slice (instead of
 //                            when the engine's background compile finishes): with the virtual clock, every run of a
 //                            build executes exactly the same guest and core instructions
@@ -420,6 +423,7 @@ if(runs > 0)
 }
 
 // 3. the exact work (--count)
+let disagreed = false;          // (a counted run failed, or the runs of a build did not agree: exit status 3)
 if(args.count)
 {
     const tool = path.join(root, "build/release/wasm-count");
@@ -453,6 +457,7 @@ if(args.count)
             functions: (r.wasm_functions || []).slice(0, 500) }));
     }
     const first = b => counted[b.name].find(r => r.ok && r.end && r.end.wasm_insn !== undefined);
+    for(const b of builds) if(!first(b)) disagreed = true;
     say("\nExact work to each mark: the guest's instructions, the WebAssembly instructions (M) of the core and of the generated");
     say("code, and both per guest instruction");
     say("  " + "build".padEnd(12) + "mark".padEnd(14) + "guest M".padStart(10) + "core M".padStart(12) + "generated M".padStart(13) + "per insn".padStart(10) + "  runs agree" + (builds.length > 1 ? "   total vs " + builds[0].name : ""));
@@ -465,6 +470,7 @@ if(args.count)
             const all = counted[b.name].filter(x => x.ok && x.marks[i]);
             const total = x => x.wasm_insn + (x.jit_insn || 0);
             const agree = all.every(x => x.marks[i].wasm_insn === r.marks[i].wasm_insn && x.marks[i].jit_insn === r.marks[i].jit_insn && x.marks[i].insn === r.marks[i].insn);
+            if(!agree || all.length < counted[b.name].length) disagreed = true;
             const vs = b !== builds[0] && base_r ? ((total(r.marks[i]) / total(base_r.marks[i]) - 1) * 100) : null;
             say("  " + b.name.padEnd(12) + m.name.slice(0, 13).padEnd(14) + (r.marks[i].insn / 1e6).toFixed(3).padStart(10) + (r.marks[i].wasm_insn / 1e6).toFixed(1).padStart(12) +
                 ((r.marks[i].jit_insn || 0) / 1e6).toFixed(1).padStart(13) +
@@ -492,6 +498,25 @@ if(args.count)
     }
 }
 
+// the regression check (--fail-above): the exact work to the last mark against the first build
+let regressed = false;
+if(args.count && args["fail-above"] !== undefined)
+{
+    const limit = +args["fail-above"];
+    const work = b => { const c = report.builds[b.name].count, r = c && c.find(x => x.ok && x.marks.length); const m = r && r.marks[r.marks.length - 1]; return m ? m.wasm_insn + (m.jit_insn || 0) : undefined; };
+    const base_work = work(builds[0]);
+    for(const b of builds.slice(1))
+    {
+        const w = work(b);
+        const change = base_work && w !== undefined ? (w / base_work - 1) * 100 : undefined;
+        const bad = change === undefined || change > limit;
+        if(bad) regressed = true;
+        say((bad ? "\nREGRESSION: " : "\nwithin the limit: ") + b.name + (change === undefined ? " has no counted run" : " does " + (change > 0 ? "+" : "") + change.toFixed(3) + " % the work of " + builds[0].name) + " (--fail-above " + limit + " %)");
+    }
+}
+
 fs.writeFileSync(path.join(out_dir, "report.json"), JSON.stringify(report, null, 1));
 fs.writeFileSync(path.join(out_dir, "report.txt"), lines.join("\n") + "\n");
 console.log("\nreport: " + path.relative(process.cwd(), path.join(out_dir, "report.txt")) + " (and report.json)");
+if(disagreed) { console.log("the counted runs did not all succeed and agree exactly"); process.exit(3); }
+if(regressed) process.exit(2);
