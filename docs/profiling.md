@@ -110,6 +110,19 @@ straight-line runs add into one imported counter (`e.__jit_count`). Buildroot to
 13,223.9 M generated instructions, 66.8 WebAssembly instructions per guest instruction, the same on both runs. The
 counted runs are about 2x slower and are not timed.
 
+## Verdicts on timing runs (`--runs N` with two builds or more)
+
+Each round runs every build once, one after the other, and the change of a build against the first is taken per round
+(the machine's drift cancels within a round). The report gives each change's median, the range of the rounds, a
+bootstrap 95 % interval of the median (the rounds resampled 10,000 times, with a fixed seed) and a verdict: *faster*
+or *slower* when the interval excludes 0, *the same* when it lies inside ±`--margin` % (default 1), and otherwise how
+many rounds would narrow it to the margin. Before each round a fixed piece of work (~50 ms of integer and memory
+work) is timed in the profiler's own process: its spread is the host's noise floor, and above 5 % the report says so.
+
+On the machine this was written on, one build against itself (8 rounds): the host's fixed work spread 37.5 %, the
+interval came out -24.4 % to +5.3 % and the verdict was "not separable: about 1759 rounds for ±1 %". That is what
+`--count` is for: there, the same comparison shows 0.000 %.
+
 ## The counters of the profiler build
 
 v86 has a built-in profiler, which instruments generated code to count certain

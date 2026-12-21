@@ -52,7 +52,11 @@
 //                            (tools/profile/vga_reference.mjs), compared pixel by pixel
 //   --count-crossings        count the calls from the core into JavaScript (port I/O, MMIO, the timer pass), and
 //                            the ports behind them
-//   --runs N                 timing runs per build (default 0); --no-profile leaves the profiled run out
+//   --runs N                 timing runs per build (default 0); --no-profile leaves the profiled run out. With two
+//                            builds or more each change gets a bootstrap 95 % interval and a verdict (faster,
+//                            slower, the same, or how many rounds would tell); a fixed piece of work timed before
+//                            each round shows the host's own noise
+//   --margin P               two builds are the same when the interval lies inside ±P % (default 1)
 //   --count                  the exact work, immune to the host's jitter: each build instrumented by tools/wasm-count
 //                            (every WebAssembly instruction the core executes counted, per function) and run
 //                            --deterministic (--count-runs N times, default 2: they must agree exactly); reported per
@@ -166,7 +170,9 @@ function run(build, extra)
 {
     return new Promise(resolve => {
         const result = path.join(out_dir, ".result-" + process.pid + "-" + (run_count++) + ".json");
-        const node = [...node_flags, path.join(here, "child.mjs")];
+        // (--no-concurrent-sparkplug: otherwise the child can hang at exit, its main thread joining a baseline compile
+        // that waits for a collection: V8 in Node 24)
+        const node = ["--no-concurrent-sparkplug", ...node_flags, path.join(here, "child.mjs")];
         const [command, first] = pin === undefined ? [process.execPath, []] : ["taskset", ["-c", String(pin), process.execPath]];
         const child = spawn(command, [...first, ...node, JSON.stringify({ ...base, label: build.name, wasm: build.wasm, ...(build.lib ? { lib: build.lib } : {}), ...(build.jit_config ? { jit_config: { ...base.jit_config, ...build.jit_config } } : {}), result, ...extra })],
             { stdio: ["ignore", "inherit", "inherit"] });
@@ -182,6 +188,7 @@ const lines = [];
 const say = s => { console.log(s); lines.push(s); };
 const top = +args.top || 30;
 const runs = +args.runs || 0;
+const margin = args.margin === undefined ? 1 : +args.margin;     // (percent: the change below which two builds are the same)
 const report = { options: base, builds: {} };
 
 say("v86 profile: " + arch + ", " + (base.clock === "virtual" ? "virtual clock (" + base.mips + " MIPS)" : "real clock") + ", node " + process.version +
@@ -281,11 +288,50 @@ if(!args["no-profile"])
 }
 
 // 2. the timing runs
+
+// A random number generator with a fixed seed: the bootstrap gives the same interval for the same runs
+function seeded(seed)
+{
+    return () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / 0x100000000; };
+}
+
+// The verdict on per-round changes (percent): a bootstrap 95 % interval of their median (the rounds resampled 10,000
+// times); faster or slower when the interval excludes 0, the same when it lies inside ±margin, and otherwise how many
+// rounds would narrow it to the margin (the interval shrinks with the square root of the rounds)
+function verdict(changes)
+{
+    if(changes.length < 3) return { ci: null, text: "too few rounds to tell (3 or more)" };
+    const random = seeded(0x9E3779B9), n = changes.length, medians = [];
+    const med = v => { const s = [...v].sort((a, b) => a - b); return s.length % 2 ? s[s.length >> 1] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2; };
+    for(let k = 0; k < 10000; k++) medians.push(med(Array.from({ length: n }, () => changes[Math.floor(random() * n)])));
+    medians.sort((a, b) => a - b);
+    const ci = [medians[249], medians[9749]];
+    if(ci[1] < 0) return { ci, text: "faster" };
+    if(ci[0] > 0) return { ci, text: "slower" };
+    if(ci[0] > -margin && ci[1] < margin) return { ci, text: "the same (within ±" + margin + " %)" };
+    const need = Math.ceil(n * Math.pow((ci[1] - ci[0]) / (2 * margin), 2));
+    return { ci, text: "not separable: about " + need + " rounds for ±" + margin + " %" };
+}
+
+// The host's speed now: thread CPU milliseconds for a fixed piece of integer and memory work (~50 ms)
+function calibrate()
+{
+    const a = new Int32Array(1 << 16);
+    const t = process.threadCpuUsage();
+    let x = 0x12345678;
+    for(let i = 0; i < 2e7; i++) { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; a[x & 0xFFFF] += i; }
+    const d = process.threadCpuUsage(t);
+    if(a[0] === 0x7FFFFFFF) console.log("");          // (keeps the loop's work)
+    return (d.user + d.system) / 1000;
+}
+
 if(runs > 0)
 {
     say("\n==== timing: " + runs + " runs per build, taking turns ====");
+    const calibration = [];
     for(let i = 0; i < runs; i++)
     {
+        calibration.push(calibrate());
         for(let j = 0; j < builds.length; j++)
         {
             const b = builds[(i + j) % builds.length];      // (the order rotates: no build always runs first)
@@ -311,12 +357,22 @@ if(runs > 0)
                 ((Math.max(...cpu) / Math.min(...cpu) - 1) * 100).toFixed(1).padStart(6) + " %" + median(wall).toFixed(2).padStart(9) + (median(insn) / 1e6).toFixed(0).padStart(9));
         });
     }
+    {
+        // The machine's own noise: the same fixed work, timed before every round. Its spread is the floor under
+        // every spread above, and its drift is what the rounds' pairing cancels.
+        const c = calibration, first = c[0], last = c[c.length - 1];
+        const spread = (Math.max(...c) / Math.min(...c) - 1) * 100;
+        report.calibration = { ms: c, spread };
+        say("\nThe host (a fixed piece of work timed before each round): median " + median(c).toFixed(1) + " ms, spread " + spread.toFixed(1) +
+            " %, first to last round " + pct((last / first - 1) * 100) + (spread > 5 ? "   (a noisy machine: more rounds, or --pin a core)" : ""));
+    }
     if(builds.length > 1)
     {
         // Round by round: the builds of one round ran one after the other, so the machine's drift (10 % within an
         // hour here) is the same for both and drops out of their ratio
-        say("\nAgainst " + builds[0].name + ", round by round (CPU time; the machine's drift cancels within a round)");
-        say("  " + "build".padEnd(12) + "mark".padEnd(14) + "median".padStart(9) + "  range of the rounds".padEnd(24) + "verdict");
+        say("\nAgainst " + builds[0].name + ", round by round (CPU time; the machine's drift cancels within a round; 95 %: a bootstrap");
+        say("interval of the median; the same: inside ±" + margin + " %, --margin)");
+        say("  " + "build".padEnd(12) + "mark".padEnd(14) + "median".padStart(9) + "  range of the rounds".padEnd(24) + "  95 % interval".padEnd(22) + "verdict");
         const base_runs = report.builds[builds[0].name].runs;
         for(const b of builds.slice(1))
         {
@@ -326,8 +382,11 @@ if(runs > 0)
                 for(let k = 0; k < runs; k++) if(base_runs[k] && runs_b[k] && base_runs[k].ok && runs_b[k].ok) ratios.push((runs_b[k].marks[i].cpu_main / base_runs[k].marks[i].cpu_main - 1) * 100);
                 if(!ratios.length) return;
                 const lo = Math.min(...ratios), hi = Math.max(...ratios);
-                const verdict = ratios.length < 3 ? "too few rounds to tell" : hi < 0 ? "faster in every round" : lo > 0 ? "slower in every round" : "not separable from noise";
-                say("  " + b.name.padEnd(12) + m.name.slice(0, 13).padEnd(14) + pct(median(ratios)).padStart(9) + ("  " + pct(lo) + " to " + pct(hi)).padEnd(24) + verdict);
+                const v = verdict(ratios);
+                report.builds[b.name].compare = report.builds[b.name].compare || [];
+                report.builds[b.name].compare.push({ mark: m.name, median: median(ratios), lo, hi, ci: v.ci, verdict: v.text });
+                say("  " + b.name.padEnd(12) + m.name.slice(0, 13).padEnd(14) + pct(median(ratios)).padStart(9) + ("  " + pct(lo) + " to " + pct(hi)).padEnd(24) +
+                    ("  " + (v.ci ? pct(v.ci[0]) + " to " + pct(v.ci[1]) : "-")).padEnd(22) + v.text);
             });
         }
     }
