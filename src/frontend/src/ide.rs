@@ -1,10 +1,19 @@
 // The IDE drives of the Rust front end: the controller, its registers, commands and DMA are the core's
 // (src/rust/cpu/ide.rs, which answers the ports); here, as in src/ide.js, the channels' and drives' set-up, the
 // images (kept here: hard disk images and CD-ROMs) and the core's reads and writes of them.
+// An image is its bytes, or (config { url, size }: src/buffer.js AsyncXHRBuffer) fetched as the guest reads it, in
+// HTTP range requests of 256-byte blocks that are kept; the guest's writes stay in those blocks (and in a state).
 
-use super::{num, Core};
-use js_sys::{Float64Array, Int32Array, Uint8Array};
-use wasm_bindgen::JsValue;
+use super::{console_error, get, num, Core, Shared};
+use js_sys::{Float64Array, Function, Int32Array, Object, Promise, Reflect, Uint8Array};
+use std::collections::{HashMap, HashSet};
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
+
+/// src/buffer.js BLOCK_SIZE: the blocks of a remote image
+pub(crate) const BLOCK_SIZE: u64 = 256;
+/// How many times a range request is tried
+const FETCH_TRIES: u32 = 3;
 
 /// src/ide.js: where the bus master registers start (BAR4)
 const BUS_MASTER_BASE: i32 = 0xB400;
@@ -30,7 +39,186 @@ const ATAPI_SK_UNIT_ATTENTION: i32 = 6;
 #[derive(Default)]
 pub(crate) struct Drive {
     pub is_cd: bool,
-    pub image: Option<Vec<u8>>,
+    pub image: Option<Image>,
+}
+
+/// A drive's image: all of its bytes, or a remote one
+pub(crate) enum Image {
+    Bytes(Vec<u8>),
+    Remote(Remote),
+}
+
+/// An image at a URL, of `size` bytes (src/buffer.js AsyncXHRBuffer): the blocks fetched or written so far
+pub(crate) struct Remote {
+    pub url: String,
+    pub size: u64,
+    pub blocks: HashMap<u64, Vec<u8>>,
+    /// the blocks the guest wrote (kept in a state; a fetch doesn't replace them)
+    pub written: HashSet<u64>,
+}
+
+impl Image {
+    pub fn len(&self) -> u64 {
+        match self {
+            Image::Bytes(bytes) => bytes.len() as u64,
+            Image::Remote(remote) => remote.size,
+        }
+    }
+
+    /// All of its bytes, when they are here
+    pub fn bytes(&self) -> Option<&[u8]> {
+        match self {
+            Image::Bytes(bytes) => Some(bytes),
+            Image::Remote(_) => None,
+        }
+    }
+}
+
+impl Remote {
+    /// `[start, end)` when every block of it is here
+    fn read(&self, start: u64, end: u64) -> Option<Vec<u8>> {
+        let mut out = Vec::with_capacity((end - start) as usize);
+        let mut at = start;
+        while at < end {
+            let block = self.blocks.get(&(at / BLOCK_SIZE))?;
+            let from = (at % BLOCK_SIZE) as usize;
+            let n = (BLOCK_SIZE - at % BLOCK_SIZE).min(end - at) as usize;
+            out.extend_from_slice(&block[from..from + n]);
+            at += n as u64;
+        }
+        Some(out)
+    }
+
+    /// The bytes of a range request starting at block `first` (fetched blocks don't replace written ones)
+    fn insert(&mut self, first: u64, bytes: &[u8]) {
+        for (i, chunk) in bytes.chunks(BLOCK_SIZE as usize).enumerate() {
+            let index = first + i as u64;
+            if self.written.contains(&index) {
+                continue;
+            }
+            let mut block = chunk.to_vec();
+            block.resize(BLOCK_SIZE as usize, 0);
+            self.blocks.insert(index, block);
+        }
+    }
+
+    /// The guest's bytes at `start` (a block not yet fetched that is written only in part: zeros for the rest)
+    fn write(&mut self, start: u64, data: &[u8]) {
+        let mut at = start;
+        let mut from = 0;
+        while from < data.len() {
+            let index = at / BLOCK_SIZE;
+            let offset = (at % BLOCK_SIZE) as usize;
+            let n = (BLOCK_SIZE as usize - offset).min(data.len() - from);
+            let block = self.blocks.entry(index).or_insert_with(|| vec![0; BLOCK_SIZE as usize]);
+            block[offset..offset + n].copy_from_slice(&data[from..from + n]);
+            self.written.insert(index);
+            at += n as u64;
+            from += n;
+        }
+    }
+}
+
+/// `[start, end)` of `url` (an HTTP range request through the page's fetch). A server that ignores the range
+/// answers with all of it: the range is taken from that
+pub(crate) async fn fetch_range(url: &str, start: u64, end: u64) -> Result<Vec<u8>, JsValue> {
+    let headers = Object::new();
+    Reflect::set(&headers, &"Range".into(), &format!("bytes={}-{}", start, end - 1).into())?;
+    let init = Object::new();
+    Reflect::set(&init, &"headers".into(), &headers)?;
+    let fetch: Function = get(&js_sys::global(), "fetch").dyn_into()?;
+    let response = JsFuture::from(fetch.call2(&JsValue::NULL, &url.into(), &init)?.dyn_into::<Promise>()?).await?;
+    let status = get(&response, "status").as_f64().unwrap_or(0.0) as u32;
+    if status != 200 && status != 206 {
+        return Err(format!("{} {}", url, status).into());
+    }
+    let array_buffer: Function = get(&response, "arrayBuffer").dyn_into()?;
+    let bytes = Uint8Array::new(&JsFuture::from(array_buffer.call0(&response)?.dyn_into::<Promise>()?).await?).to_vec();
+    if status == 200 {
+        let to = (end as usize).min(bytes.len());
+        return Ok(bytes[(start as usize).min(to)..to].to_vec());
+    }
+    Ok(bytes)
+}
+
+/// A remote image (config { url, size }) with its first blocks (the MBR, for the geometry) fetched
+pub(crate) async fn remote_image(url: String, size: u64) -> Result<Image, JsValue> {
+    let mut remote = Remote { url, size, blocks: HashMap::new(), written: HashSet::new() };
+    let end = size.min(2 * BLOCK_SIZE);
+    if end > 0 {
+        let bytes = fetch_range(&remote.url, 0, end).await?;
+        remote.insert(0, &bytes);
+    }
+    Ok(Image::Remote(remote))
+}
+
+/// The core asks for `length` bytes of the image at `start` (read `id`) (src/ide.js core_read): from the bytes, or
+/// from the blocks fetched, or after a range request for the missing ones
+pub(crate) fn read(shared: &Shared, channel: i32, drive: i32, id: i32, start: f64, length: f64) {
+    let (channel, drive) = (channel as usize & 1, drive as usize & 1);
+    let missing = {
+        let guard = shared.borrow();
+        let Some(core) = guard.as_ref() else { return };
+        let drives = core.ide_drives.borrow();
+        let Some(image) = drives[channel][drive].image.as_ref() else { return };
+        let end = ((start + length) as u64).min(image.len());
+        let start = (start as u64).min(end);
+        let bytes = match image {
+            Image::Bytes(bytes) => Some(bytes[start as usize..end as usize].to_vec()),
+            Image::Remote(remote) => remote.read(start, end),
+        };
+        match bytes {
+            Some(bytes) => {
+                drop(drives);
+                core.ide_serve(channel, drive, id, &bytes);
+                return;
+            },
+            None => {
+                let Image::Remote(remote) = image else { unreachable!() };
+                // the blocks from the first missing one to the last missing one, in one request
+                let blocks: Vec<u64> = (start / BLOCK_SIZE..end.div_ceil(BLOCK_SIZE)).filter(|b| !remote.blocks.contains_key(b)).collect();
+                let (first, last) = (blocks[0], *blocks.last().unwrap());
+                (remote.url.clone(), first, ((last + 1) * BLOCK_SIZE).min(remote.size), start, end)
+            },
+        }
+    };
+    let shared = shared.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let (url, first, fetch_end, start, end) = missing;
+        let mut bytes = Err(JsValue::NULL);
+        for _ in 0..FETCH_TRIES {
+            bytes = fetch_range(&url, first * BLOCK_SIZE, fetch_end).await;
+            if bytes.is_ok() {
+                break;
+            }
+        }
+        let guard = shared.borrow();
+        let Some(core) = guard.as_ref() else { return };
+        let data = {
+            let mut drives = core.ide_drives.borrow_mut();
+            // (the drive's image may have changed meanwhile: ejected, or another state restored)
+            let Some(Image::Remote(remote)) = drives[channel][drive].image.as_mut() else { return };
+            if remote.url != url {
+                return;
+            }
+            match &bytes {
+                Ok(bytes) => remote.insert(first, bytes),
+                Err(e) => console_error(&format!("v86 front end: reading {} failed: {:?}", url, e)),
+            }
+            // (after a failed fetch: zeros for what is missing)
+            remote.read(start, end).unwrap_or_else(|| {
+                let mut out = vec![0; (end - start) as usize];
+                for (i, byte) in out.iter_mut().enumerate() {
+                    let at = start + i as u64;
+                    if let Some(block) = remote.blocks.get(&(at / BLOCK_SIZE)) {
+                        *byte = block[(at % BLOCK_SIZE) as usize];
+                    }
+                }
+                out
+            })
+        };
+        core.ide_serve(channel, drive, id, &data);
+    });
 }
 
 impl Core {
@@ -38,7 +226,7 @@ impl Core {
 
     /// The controller as src/cpu.js makes it: the primary channel with hda (and hdb) when there is a hard disk, the
     /// secondary channel's master a CD-ROM drive (with `cdrom` or empty) (src/ide.js IDEController)
-    pub(crate) fn ide_setup(&self, hda: Option<Vec<u8>>, hdb: Option<Vec<u8>>, cdrom: Option<Vec<u8>>) {
+    pub(crate) fn ide_setup(&self, hda: Option<Image>, hdb: Option<Image>, cdrom: Option<Image>) {
         let has_primary = hda.is_some();
         let mut drives = self.ide_drives.borrow_mut();
         drives[0] = [Drive { is_cd: false, image: hda }, Drive { is_cd: false, image: if has_primary { hdb } else { None } }];
@@ -70,7 +258,12 @@ impl Core {
             let drives = self.ide_drives.borrow();
             let d = &drives[channel][drive];
             let image = d.image.as_ref();
-            (d.is_cd, image.map(|i| i.len()), image.filter(|i| i.len() >= 512 && !d.is_cd).map(|i| i[..512].to_vec()))
+            let mbr = match image {
+                Some(Image::Bytes(bytes)) if bytes.len() >= 512 => Some(bytes[..512].to_vec()),
+                Some(Image::Remote(remote)) if remote.size >= 512 => remote.read(0, 512),
+                _ => None,
+            };
+            (d.is_cd, image.map(|i| i.len()), mbr.filter(|_| !d.is_cd))
         };
         let args = [num(channel as f64), num(drive as f64)];
         self.call("ide_drive_init", &[args[0].clone(), args[1].clone(), JsValue::from_bool(is_cd)]);
@@ -99,15 +292,8 @@ impl Core {
         self.call("ide_push_irq", &[num(channel as f64)]);
     }
 
-    /// The core asks for `length` bytes of the image at `start` (read `id`) (src/ide.js core_read)
-    pub(crate) fn ide_read(&self, channel: i32, drive: i32, id: i32, start: f64, length: f64) {
-        let bytes = {
-            let drives = self.ide_drives.borrow();
-            let Some(image) = drives[channel as usize & 1][drive as usize & 1].image.as_ref() else { return };
-            let end = ((start + length) as usize).min(image.len());
-            let start = (start as usize).min(end);
-            image[start..end].to_vec()
-        };
+    /// A read's bytes to the core (src/ide.js core_read's answer)
+    fn ide_serve(&self, channel: usize, drive: usize, id: i32, bytes: &[u8]) {
         let args = [num(channel as f64), num(drive as f64)];
         let at = self.ide_int("ide_io_buffer", &[args[0].clone(), args[1].clone(), num(bytes.len() as f64)]);
         Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), at, bytes.len() as u32).copy_from(&bytes);
@@ -119,9 +305,13 @@ impl Core {
         {
             let mut drives = self.ide_drives.borrow_mut();
             let Some(image) = drives[channel as usize & 1][drive as usize & 1].image.as_mut() else { return };
-            let end = (start as usize + length.max(0) as usize).min(image.len());
-            let start = (start as usize).min(end);
-            Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), data, (end - start) as u32).copy_to(&mut image[start..end]);
+            let end = (start as u64 + length.max(0) as u64).min(image.len());
+            let start = (start as u64).min(end);
+            let bytes = Uint8Array::new_with_byte_offset_and_length(&self.memory.buffer(), data, (end - start) as u32);
+            match image {
+                Image::Bytes(image) => bytes.copy_to(&mut image[start as usize..end as usize]),
+                Image::Remote(remote) => remote.write(start, &bytes.to_vec()),
+            }
         }
         if notify {
             self.call("ide_write_done", &[num(channel as f64), num(drive as f64), num(id as f64)]);

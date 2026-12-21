@@ -638,6 +638,32 @@ medians mvp -2..-6 %, generic -4..+17 %, tail calls -8..+10 %, relaxed SIMD -3..
 goes to the JIT's generated code, which these flags do not change. The default stays (simd); the fallback core
 stays generic. Rust 1.97 -> 1.100.1 builds and boots unchanged.
 
+## Plan: reliable profiling, immune to jitter (the user's goal, 2026-12-21)
+
+Goal (the user's): a set of profiling tools whose numbers can be trusted on a noisy, shared host: a 1-2 % change
+should show up the same way run after run, whatever else the machine is doing. Today tools/profile/profile.mjs
+already runs the guest on a virtual clock (the work is the same every run) and reports CPU time, but the times still
+wander by up to 10 % between invocations and anything under ~3 % is noise.
+
+Steps:
+1. Counters that cannot jitter, beside the times: the guest's instructions (have), plus the host work counted
+   exactly: an instrumented build of the core (a counter per wasm function/basic block, added by a post-build pass
+   over build/v86.wasm, or a cargo feature) gives "wasm instructions executed" per area and per function, the same on
+   every run and on every machine (as cachegrind does for native code). The JIT's generated modules counted the same
+   way at codegen_finalize.
+2. Where the host has them, hardware counters (perf stat: instructions, cycles of the emulator's thread only);
+   detect when they are unavailable (containers) and say so instead of guessing.
+3. Statistics for the times: many short interleaved rounds (A B A B ...) rather than a few long ones, warm-up runs
+   discarded, the median with a bootstrap confidence interval for each build and for the difference; a result is
+   called a change only when the interval excludes zero.
+4. Host-noise detection: a fixed calibration loop timed before and after each run (and the run's CPU time against
+   its wall time); runs taken while the host was busy are flagged, retried or normalized; optional CPU pinning
+   (taskset) when available.
+5. One command (tools/profile/compare.mjs or profile.mjs --compare) that builds or takes two cores, runs all of
+   this and prints a verdict per metric (faster / slower / no change, with its interval), plus a regression check
+   for the scheduled rounds (fail on a confirmed slowdown of the counted work, not on wall-time wobble).
+6. Docs (docs/profiling.md) and a test that the counted metrics are identical across two runs.
+
 ## Plan: v86 in Rust only (branches `Vibe-Claude-rust-only`, `Vibe-Claude-rust-only-v86api`), 2026-12-16
 
 Goal (the user's): all code in Rust; the page's buttons call functions exported from Rust. The browser's own APIs
@@ -1036,3 +1062,5 @@ Progress (branch `Vibe-Claude-rust-only`):
 - 2026-12-21: Multiboot ported from JavaScript into the core: src/rust/cpu/multiboot.rs (was src/cpu.js load_multiboot_option_rom, ~250 lines: header search, the option ROM, the load on `in eax, 0xF4` with the info at 0x7C00, command line, memory map from in_mapped_range, the address-field and ELF32 loaders, the module, flat 32-bit protected mode). cpu.js now calls multiboot_prepare/multiboot_load (its kvm-unit-test write hooks stay); the read_elf import is gone. The Rust front end takes multiboot (with initrd, cmdline); the facade and rust.html pass it. tests/frontend/multiboot.mjs: tests/frontend/multiboot.asm reports magic, command line, memory map and module identically on the front end and the JS emulator, and as the old JS loader did (checked against the baseline worktree). nasm (15659, all booted through multiboot) passes; all builds, buildroot 2.4 s (635 M instructions), front-end tests (all exit 0) and suites pass.
 - 2026-12-21: Rust front end ACPI (config acpi, cpu_cores 1-8; as src/acpi.js and src/cpu.js): acpi_enabled, smp_init(cores), the core's ACPI registers and PM timer with the PM block at 0xB000, PIIX4's ACPI function at 00:07.0. SeaBIOS hung on the SMM handshake (it spins until port 0xB3 reads 0, which only src/cpu.js answered): the core now answers 0xB3 with 0 and the JS handler is gone. The facade passes acpi/cpu_cores. tests/frontend/acpi.mjs: buildroot with acpi and 2 cores sees APIC/DSDT/FACP and the acpi_pm clocksource; without acpi no tables. (This kernel has no SMP: nproc 1 and no I/O APIC lines, the same as with src/cpu.js.) On a loaded host the kernel can reject the PM timer's rate (it measures it against the PIT over 50 ms of host time: 108-150%), with src/cpu.js as well (4 of 4 parallel runs); the test accepts that rejection, since the timer was read. All builds, buildroot 2.2 s (635 M instructions), front-end tests (all exit 0) and suites pass.
 - 2026-12-21: Rust front end SB16 mixer (src/frontend/src/sound.rs Mixer, as src/browser/speaker.js SpeakerMixer): the core's mixer events (volumes of master, DAC and PC speaker per channel; master gains; treble; bass) kept as numbers, mixer_state() = [master L/R with gains, DAC L/R, speaker L/R, treble L/R dB, bass L/R dB]; sb16_mixer_reset after setup (src/sb16.js did it on speaker-has-initialized) and sb16_mixer_full_update after a restore. src/browser/rust_v86.js and rust.html build the same per-channel WebAudio graph (DAC/speaker volume -> 2000 Hz high shelf -> 200 Hz low shelf -> master -> merger) and apply mixer_state when it changes. tests/frontend/sb16.mjs: the reset defaults (-14 dB master and DAC, -18 dB speaker), writes through ports 0x224/0x225 (master 0 dB with +12 dB gain, treble +14 dB), and a save/restore keeping them; page.mjs and main_page.mjs check the page applied the settings. All builds, buildroot 2.4 s (635 M instructions), front-end tests (all exit 0) and suites pass.
+- 2026-12-21: New goal from the user: reliable profiling tools that are immune to jitter (section "Plan: reliable profiling, immune to jitter"); queued after the Rust front end's last areas (async disks in progress, wisp).
+- 2026-12-21: Rust front end remote disk images (src/frontend/src/ide.rs; as src/buffer.js AsyncXHRBuffer): hda/hdb/cdrom may be { url, size }: 256-byte blocks fetched with HTTP range requests as the guest reads them (the missing span in one request, 3 tries; a server ignoring ranges works too), the first two at create for the MBR/geometry; the core's read finishes later (ide_read_done). The guest's writes stay in written blocks, which a state keeps (state VERSION 4: the other blocks are fetched again). The facade passes { url, async: true, size } through (size from a HEAD request when missing), so debug.html?profile=custom&hda.url=... works. tests/frontend/async_disk.mjs: linux.iso from a CD URL (6.2 of 6.5 MB read), msdos622.img from a disk URL (0.66 of 64 MB read to the prompt), a written file back on a second machine from the state; main_page.mjs boots hda.url through the page (0.4 MB read). All builds, buildroot 2.5 s (635 M instructions), front-end tests (all exit 0) and suites pass.

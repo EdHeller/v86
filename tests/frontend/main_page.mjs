@@ -12,11 +12,25 @@ const ROOT = url.fileURLToPath(new URL("../../", import.meta.url));
 const { chromium } = module.createRequire(import.meta.url)("playwright");
 
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm" };
+const ranged = {};
 const server = http.createServer((request, response) =>
 {
     const file = path.join(ROOT, decodeURIComponent(new URL(request.url, "http://x").pathname));
     if(!file.startsWith(ROOT) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { response.writeHead(404); response.end(); return; }
-    response.writeHead(200, { "Content-Type": TYPES[path.extname(file)] || "application/octet-stream" });
+    const type = TYPES[path.extname(file)] || "application/octet-stream";
+    const size = fs.statSync(file).size;
+    // (range requests: the remote disk images, src/frontend/src/ide.rs; HEAD: their size)
+    const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range || "");
+    if(range)
+    {
+        const start = +range[1], end = Math.min(+range[2], size - 1);
+        ranged[request.url] = (ranged[request.url] || 0) + end - start + 1;
+        response.writeHead(206, { "Content-Type": type, "Content-Range": `bytes ${start}-${end}/${size}`, "Content-Length": end - start + 1 });
+        fs.createReadStream(file, { start, end }).pipe(response);
+        return;
+    }
+    response.writeHead(200, { "Content-Type": type, "Content-Length": size });
+    if(request.method === "HEAD") { response.end(); return; }
     fs.createReadStream(file).pipe(response);
 });
 await new Promise(r => server.listen(0, "127.0.0.1", r));
@@ -61,6 +75,12 @@ try
     await page.evaluate(() => window.emulator.keyboard_send_text("echo restored\n"));
     await wait_text(/^restored/, 20000);
     console.log("state", saved, "bytes; instructions", counter);
+    // a hard disk image read as the guest needs it (hda.url: async, its size from a HEAD request)
+    await page.goto(base + "debug.html?profile=custom&hda.url=images/msdos622.img&engine=rust");
+    await wait_text(/^C:\\>/, 120000);
+    const image = "/images/msdos622.img", image_size = fs.statSync(ROOT + image).size;
+    console.log(`hda by url: ${ranged[image] || 0} of ${image_size} bytes read`);
+    if(!(ranged[image] > 0 && ranged[image] < image_size / 4)) throw new Error("hda.url: " + (ranged[image] || 0) + " bytes in range requests");
     if(process.env.SCREENSHOT) await page.screenshot({ path: process.env.SCREENSHOT });
     if(errors.length) throw new Error("page errors: " + errors.join("; "));
     ok = true;

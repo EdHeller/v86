@@ -69,6 +69,19 @@ RustV86.prototype.remove_listener = function(name, f)
 };
 
 /**
+ * A remote image's size: its HEAD request's Content-Length
+ * @param {string} url
+ * @return {!Promise<number>}
+ */
+RustV86.prototype.remote_size = async function(url)
+{
+    const response = await fetch(url, { method: "HEAD" });
+    const size = +response.headers.get("content-length");
+    if(!response.ok || !size) throw new Error(`${url}: no size (${response.status}): give it as the image's size`);
+    return size;
+};
+
+/**
  * A file of the settings: { url } (fetched, its progress reported), { buffer } (an ArrayBuffer or a File)
  * @param {Object|undefined} file
  * @param {string} name
@@ -114,7 +127,14 @@ RustV86.prototype.init = async function()
     const wanted = names.filter(name => o[name]);
     for(const [i, name] of wanted.entries())
     {
-        files[name] = await this.load(o[name], name, i, wanted.length + 1);
+        const file = o[name];
+        if(file.url && file.async && (name === "hda" || name === "hdb" || name === "cdrom"))
+        {
+            // read as the guest needs it, with range requests (src/frontend/src/ide.rs; src/buffer.js AsyncXHRBuffer)
+            files[name] = { "url": new URL(file.url, location.href).href, "size": file.size || await this.remote_size(file.url) };
+            continue;
+        }
+        files[name] = await this.load(file, name, i, wanted.length + 1);
     }
     if(o.initial_state) console.warn("v86 (Rust): a JavaScript emulator's state is not restored; booting instead");
     const core = await this.load({ url: o.wasm_path || "build/v86.wasm" }, "wasm", wanted.length, wanted.length + 1);

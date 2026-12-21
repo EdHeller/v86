@@ -11,7 +11,7 @@ use js_sys::Uint8Array;
 use wasm_bindgen::prelude::*;
 
 const MAGIC: &[u8; 4] = b"v86r";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const PAGE: usize = 4096;
 const WASM_PAGE: u32 = 65536;
 
@@ -123,7 +123,25 @@ impl Machine {
             for channel in drives.iter() {
                 for drive in channel.iter() {
                     // (a CD-ROM's image is read-only: the machine's own)
-                    w.option_pages(if drive.is_cd { None } else { drive.image.as_deref() });
+                    w.option_pages(if drive.is_cd { None } else { drive.image.as_ref().and_then(|i| i.bytes()) });
+                }
+            }
+            // a remote image's written blocks (src/buffer.js AsyncXHRBuffer get_state): index, then the block
+            for channel in drives.iter() {
+                for drive in channel.iter() {
+                    let written: Vec<(u64, &Vec<u8>)> = match &drive.image {
+                        Some(super::ide::Image::Remote(remote)) if !drive.is_cd => {
+                            let mut indices: Vec<u64> = remote.written.iter().copied().collect();
+                            indices.sort_unstable();
+                            indices.into_iter().map(|i| (i, &remote.blocks[&i])).collect()
+                        },
+                        _ => vec![],
+                    };
+                    w.u32(written.len() as u32);
+                    for (index, block) in written {
+                        w.u64(index);
+                        w.0.extend_from_slice(block);
+                    }
                 }
             }
         }
@@ -176,6 +194,15 @@ impl Machine {
         for _ in 0..4 {
             images.push(r.option_pages()?);
         }
+        let mut written = vec![];
+        for _ in 0..4 {
+            let mut blocks = vec![];
+            for _ in 0..r.u32()? {
+                let index = r.u64()?;
+                blocks.push((index, r.take(super::ide::BLOCK_SIZE as usize)?.to_vec()));
+            }
+            written.push(blocks);
+        }
         let virtio_blk = r.option_pages()?;
         let mut files = std::collections::HashMap::new();
         for _ in 0..r.u32()? {
@@ -201,10 +228,23 @@ impl Machine {
         *core.floppies.borrow_mut() = floppies;
         {
             let mut drives = core.ide_drives.borrow_mut();
-            for (i, image) in images.into_iter().enumerate() {
+            for (i, (image, blocks)) in images.into_iter().zip(written).enumerate() {
                 let drive = &mut drives[i / 2][i % 2];
-                if !drive.is_cd {
-                    drive.image = image;
+                if drive.is_cd {
+                    continue;
+                }
+                match drive.image.as_mut() {
+                    // a remote image: its written blocks as they were (the others are fetched again as needed)
+                    Some(super::ide::Image::Remote(remote)) => {
+                        for index in remote.written.drain() {
+                            remote.blocks.remove(&index);
+                        }
+                        for (index, block) in blocks {
+                            remote.blocks.insert(index, block);
+                            remote.written.insert(index);
+                        }
+                    },
+                    _ => drive.image = image.map(super::ide::Image::Bytes),
                 }
             }
         }

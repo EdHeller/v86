@@ -213,7 +213,22 @@ impl Machine {
 
         let mut machine = Machine { core: shared, _imports: closures, serial: Vec::new(), display: screen::Display::new(), keys_down: Vec::new(), mouse_pending: false,
             typing: Default::default(), next_key: 0.0, sound: Default::default(), sound_present: false };
-        machine.setup(&config)?;
+        // the IDE drives' images: bytes, or { url, size } fetched as they are read (src/frontend/src/ide.rs)
+        let mut ide_images = Vec::new();
+        for name in ["hda", "hdb", "cdrom"] {
+            let v = get(&config, name);
+            ide_images.push(if v.is_undefined() || v.is_null() {
+                None
+            }
+            else if let Some(url) = get(&v, "url").as_string() {
+                let size = get(&v, "size").as_f64().ok_or_else(|| JsValue::from_str(&format!("{}: a url needs its size", name)))?;
+                Some(ide::remote_image(url, size as u64).await?)
+            }
+            else {
+                Some(ide::Image::Bytes(Uint8Array::new(&v).to_vec()))
+            });
+        }
+        machine.setup(&config, ide_images)?;
         Ok(machine)
     }
 
@@ -337,7 +352,7 @@ impl Machine {
     }
 
     /// What src/cpu.js CPU (constructor) and CPU.init do for a machine with a serial console
-    fn setup(&mut self, config: &JsValue) -> Result<(), JsValue> {
+    fn setup(&mut self, config: &JsValue, ide_images: Vec<Option<ide::Image>>) -> Result<(), JsValue> {
         let bytes = |name: &str| -> Option<Vec<u8>> {
             let v = get(config, name);
             if v.is_undefined() || v.is_null() { None } else { Some(Uint8Array::new(&v).to_vec()) }
@@ -437,7 +452,10 @@ impl Machine {
         let image = |name: &str| { let v = get(config, name); if v.is_undefined() || v.is_null() { None } else { Some(Uint8Array::new(&v).to_vec()) } };
         self.core.borrow().as_ref().unwrap().floppy_setup([image("fda"), image("fdb")]);
         // the IDE controller: hda and hdb, a CD-ROM drive with cdrom
-        self.core.borrow().as_ref().unwrap().ide_setup(image("hda"), image("hdb"), image("cdrom"));
+        let mut ide_images = ide_images.into_iter();
+        let mut next = || ide_images.next().flatten();
+        let (hda, hdb, cdrom) = (next(), next(), next());
+        self.core.borrow().as_ref().unwrap().ide_setup(hda, hdb, cdrom);
         // the network card (net: true), its frames answered by the core's network services; or (net_relay: true)
         // all of them to the page, for a relay (src/browser/network.js: ethernet over a WebSocket)
         // (doh_server: DNS over HTTPS through that server, else static DNS answers)
@@ -668,9 +686,7 @@ fn imports(shared: &Shared) -> (Object, Vec<JsValue>) {
     {
         let shared = shared.clone();
         add("ide_read", Closure::<dyn Fn(i32, i32, i32, f64, f64)>::new(move |channel, drive, id, start, length| {
-            if let Some(core) = shared.borrow().as_ref() {
-                core.ide_read(channel, drive, id, start, length);
-            }
+            ide::read(&shared, channel, drive, id, start, length);
         }).into_js_value());
     }
     {
