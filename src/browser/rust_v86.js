@@ -134,12 +134,15 @@ RustV86.prototype.init = async function()
     const o = this.options;
     const front = await import_module(new URL(FRONT_END, location.href).href);
     await front["default"]();
-    const names = ["bios", "vga_bios", "fda", "fdb", "hda", "hdb", "cdrom", "bzimage", "initrd", "multiboot"];
+    // (named in full: the compiled page, build/v86_all.js, renames the options' properties)
+    const given = { "bios": o.bios, "vga_bios": o.vga_bios, "fda": o.fda, "fdb": o.fdb, "hda": o.hda, "hdb": o.hdb,
+        "cdrom": o.cdrom, "bzimage": o.bzimage, "initrd": o.initrd, "multiboot": o.multiboot };
     const files = {};
-    const wanted = names.filter(name => o[name]);
-    for(const [i, name] of wanted.entries())
+    const wanted = Object.keys(given).filter(name => given[name]);
+    for(let i = 0; i < wanted.length; i++)
     {
-        const file = o[name];
+        const name = wanted[i];
+        const file = given[name];
         if(file.url && (file.async || file.use_parts) && (name === "hda" || name === "hdb" || name === "cdrom"))
         {
             // read as the guest needs it, with range requests or the files of its parts (src/frontend/src/ide.rs;
@@ -173,6 +176,9 @@ RustV86.prototype.init = async function()
         "virtio_console": !!o.virtio_console,
         "acpi": !!o.acpi,
         "cpu_cores": o.cpu_cores || 1,
+        "cpuid_level": o.cpuid_level,
+        // (a saved state has its kernel in memory)
+        "bzimage_initrd_from_filesystem": !!o.bzimage_initrd_from_filesystem && !initial_state,
     });
     if(initial_state) this.machine["restore_js_state"](initial_state);
     if(relay_socket) this.connect_relay(relay);

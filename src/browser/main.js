@@ -2394,8 +2394,10 @@ function start_emulation(profile, query_args)
         push_state(new_query_args);
     }
 
-    // (index.html?engine=rust: the Rust front end, src/browser/rust_v86.js)
-    const Engine = new URLSearchParams(location.search).get("engine") === "rust" ? RustV86 : V86;
+    // the Rust front end (src/browser/rust_v86.js); index.html?engine=js: the JavaScript emulator (src/browser/starter.js)
+    // (either engine: of unknown type to Closure Compiler, which would otherwise inline V86's methods)
+    const Engine = /** @type {?} */ (new URLSearchParams(location.search).get("engine") === "js" ? V86 : RustV86);
+    /** @type {?} */
     const emulator = new Engine({
         wasm_path: "build/" + (DEBUG ? "v86-debug.wasm" : "v86.wasm") + query_append(),
         screen: {
@@ -2521,7 +2523,7 @@ function start_emulation(profile, query_args)
 
 /**
  * @param {Object} settings
- * @param {V86} emulator
+ * @param {?} emulator V86 or RustV86 (src/browser/rust_v86.js)
  */
 function init_ui(profile, settings, emulator)
 {

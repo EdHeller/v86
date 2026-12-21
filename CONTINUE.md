@@ -89,8 +89,9 @@ JS-emulator states with virtio devices are restored too (round 15 passed).
 
 ## The step in progress
 
-None. A (9p: base filesystem, JS states, the Arch profile) is done. Next is B, then C, D, E1, E2 (see below and
-plan.md). The user said: stop the work (and the scheduled tasks) after E2 is finished.
+None. A, B and C are done. E2's changes (the Closure errors, so index.html's build/v86_all.js builds) are ready in
+the worktree /home/user/e2 (src/externs.js, Makefile ARCH_PLUGINS for v86_all); if that worktree is gone, redo E2
+from plan.md. Then D, E1, E2. The user said: stop the work (and the scheduled tasks) after E2 is finished.
 `tests/frontend/arch_state.mjs` needs `images/arch-dl/arch_state-v3.bin.zst` (from https://i.copy.sh/, not in git);
 without it the test is skipped.
 

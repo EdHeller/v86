@@ -233,6 +233,26 @@ impl Machine {
             basefs = js_sys::JSON::parse(&String::from_utf8_lossy(&bytes))?;
         }
         let basefs = if basefs.is_object() { Some(basefs) } else { None };
+        // the kernel and initrd from the base filesystem (bzimage_initrd_from_filesystem; src/browser/starter.js
+        // get_bzimage_initrd_from_filesystem: vmlinuz/bzimage and initrd/initramfs in / or /boot, not old or fallback)
+        let mut config = config;
+        if get(&config, "bzimage_initrd_from_filesystem").as_bool() == Some(true) {
+            let baseurl = get(&get(&config, "filesystem"), "baseurl").as_string().unwrap_or_default();
+            let baseurl = if baseurl.ends_with('/') { baseurl } else { baseurl + "/" };
+            let (bzimage, initrd) = basefs.as_ref().map(kernel_in_basefs).unwrap_or_default();
+            let (Some(bzimage), Some(initrd)) = (bzimage, initrd) else {
+                return Err("bzimage_initrd_from_filesystem: no vmlinuz/bzimage and initrd/initramfs in / or /boot".into());
+            };
+            let copy = Object::assign(&Object::new(), &config.clone().unchecked_into());
+            for (name, (sha256, size)) in [("bzimage", bzimage), ("initrd", initrd)] {
+                let mut data = ide::fetch_all(&(baseurl.clone() + &sha256)).await?;
+                if sha256.ends_with(".zst") {
+                    data = machine.core.borrow().as_ref().unwrap().zstd_decompress(size, &data);
+                }
+                Reflect::set(&copy, &name.into(), &Uint8Array::from(&data[..]))?;
+            }
+            config = copy.into();
+        }
         machine.setup(&config, ide_images, basefs)?;
         Ok(machine)
     }
@@ -410,6 +430,10 @@ impl Machine {
         if get(config, "disable_jit").as_bool() == Some(true) {
             self.call("set_jit_config", &[num(0.0), num(1.0)]);
         }
+        // (cpuid_level: the highest standard CPUID leaf, as src/cpu.js)
+        if let Some(level) = get(config, "cpuid_level").as_f64().filter(|&l| l > 0.0) {
+            self.call("set_cpuid_level", &[num(level)]);
+        }
         self.call("set_long_mode_supported", &[JsValue::from_bool(false)]);
         self.call("boot_setup", &[JsValue::from_bool(false), JsValue::from_bool(false)]);
         // ACPI (acpi: true; src/cpu.js acpi_enabled): the APIC and I/O APIC, the tables SeaBIOS builds, the PM block;
@@ -478,8 +502,11 @@ impl Machine {
             self.free(at);
         }
         self.call("rtc_init", &[num(js_sys::Date::now()), num(microtick())]);
-        // (boot_order: src/const.js's, CD-ROM first unless given)
-        let boot_order = get(config, "boot_order").as_f64().filter(|&b| b > 0.0).unwrap_or(BOOT_ORDER_CD_FIRST as f64);
+        // (boot_order: src/rtc.js's; unless given, as src/browser/starter.js: floppy first with fda, else the hard disk
+        // with hda, else the CD-ROM)
+        let given = |name: &str| { let v = get(config, name); !v.is_undefined() && !v.is_null() };
+        let default_order = if given("fda") { 0x321 } else if given("hda") { 0x312 } else { BOOT_ORDER_CD_FIRST };
+        let boot_order = get(config, "boot_order").as_f64().filter(|&b| b > 0.0).unwrap_or(default_order as f64);
         self.call("boot_fill_cmos", &[num(boot_order), num(1.0), JsValue::from_bool(false)]);
         self.call("dma_init", &[]);
         self.call("ps2_init", &[JsValue::from_bool(false)]);
@@ -804,4 +831,32 @@ fn imports(shared: &Shared) -> (Object, Vec<JsValue>) {
     }
 
     (env, keep)
+}
+
+/// The kernel and the initrd of a base filesystem's JSON (lib/filesystem.js's version 3): each one's sha256 name and
+/// size, as src/browser/starter.js get_bzimage_initrd_from_filesystem picks them among / and /boot
+fn kernel_in_basefs(basefs: &JsValue) -> (Option<(String, usize)>, Option<(String, usize)>) {
+    let entries = |list: &JsValue| -> Vec<Array> { Array::from(list).iter().map(|e| Array::from(&e)).collect() };
+    let root = entries(&get(basefs, "fsroot"));
+    let mut files: Vec<Array> = root.clone();
+    if let Some(boot) = root.iter().find(|e| e.get(0).as_string().as_deref() == Some("boot")) {
+        files.extend(entries(&boot.get(6)));
+    }
+    let (mut bzimage, mut initrd): (Option<(String, usize, bool)>, Option<(String, usize, bool)>) = (None, None);
+    for e in files {
+        let name = e.get(0).as_string().unwrap_or_default().to_lowercase();
+        // (regular files only: their sha256 names)
+        if e.get(3).as_f64().unwrap_or(0.0) as i32 & 0xF000 != 0x8000 {
+            continue;
+        }
+        let old = name.contains("old") || name.contains("fallback");
+        let file = (e.get(6).as_string().unwrap_or_default(), e.get(1).as_f64().unwrap_or(0.0) as usize, old);
+        if (name.contains("vmlinuz") || name.contains("bzimage")) && (bzimage.is_none() || !old) {
+            bzimage = Some(file.clone());
+        }
+        if (name.contains("initrd") || name.contains("initramfs")) && (initrd.is_none() || !old) {
+            initrd = Some(file);
+        }
+    }
+    (bzimage.map(|(s, n, _)| (s, n)), initrd.map(|(s, n, _)| (s, n)))
 }
