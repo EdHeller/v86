@@ -134,6 +134,8 @@ RustV86.prototype.init = async function()
         "net_relay": !!relay_socket,
         "net_device": net.type === "virtio" ? "virtio" : "ne2k",
         "virtio_console": !!o.virtio_console,
+        "acpi": !!o.acpi,
+        "cpu_cores": o.cpu_cores || 1,
     });
     if(relay_socket) this.connect_relay(relay);
     if(o.filesystem) this.fs9p = {};

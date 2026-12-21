@@ -1351,12 +1351,7 @@ CPU.prototype.init = function(settings, device_bus)
         Array.prototype.push.call(this.option_roms, { name: "genroms/kernel.bin", data: new Uint8Array(0) });
     }
 
-    io.register_read(0xB3, this, function()
-    {
-        // seabios smm_relocate_and_restore
-        dbg_log("port 0xB3 read");
-        return 0;
-    });
+    // port 0xB3 (SeaBIOS's smm_relocate_and_restore): the core answers 0 (src/rust/cpu/cpu.rs io_port_read8)
 
     // port 0x92: the core's register (src/rust/cpu/ports.rs), which answers it; here for accesses through JavaScript
     io.register_read(0x92, this, function()

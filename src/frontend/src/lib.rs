@@ -289,6 +289,8 @@ impl Machine {
 }
 
 /// send_text's pace: a key every this many milliseconds
+/// src/rust/cpu/global_pointers.rs acpi_enabled
+const ACPI_ENABLED_OFFSET: u32 = 552;
 const TYPING_INTERVAL_MS: f64 = 8.0;
 
 impl Machine {
@@ -358,7 +360,12 @@ impl Machine {
         }
         self.call("set_long_mode_supported", &[JsValue::from_bool(false)]);
         self.call("boot_setup", &[JsValue::from_bool(false), JsValue::from_bool(false)]);
-        self.call("smp_init", &[num(1.0)]);
+        // ACPI (acpi: true; src/cpu.js acpi_enabled): the APIC and I/O APIC, the tables SeaBIOS builds, the PM block;
+        // and then cores that take turns on this thread (cpu_cores, 1-8: src/rust/cpu/smp.rs)
+        let acpi = get(config, "acpi").as_bool() == Some(true);
+        js_sys::Uint8Array::new_with_byte_offset_and_length(&self.memory(), ACPI_ENABLED_OFFSET, 1).set_index(0, acpi as u8);
+        let cores = if acpi { get(config, "cpu_cores").as_f64().unwrap_or(1.0).clamp(1.0, 8.0).floor() } else { 1.0 };
+        self.call("smp_init", &[num(cores)]);
         self.call("reset_cpu", &[]);
 
         // the BIOS and the VGA BIOS (src/cpu.js load_bios)
@@ -402,6 +409,22 @@ impl Machine {
         self.call("pci_init", &[]);
         self.call("pci_set_q35", &[JsValue::from_bool(false)]);
         self.call("pci_add_i440fx_functions", &[]);
+        // the ACPI device (src/acpi.js): the core's registers and timer, the PM block at 0xB000 (the tables SeaBIOS
+        // builds for v86), PIIX4's ACPI function at 00:07.0
+        if acpi {
+            self.call("acpi_init", &[num(microtick())]);
+            self.call("acpi_set_pm_base", &[num(0xB000 as f64)]);
+            let mut space = [0u8; 256];
+            space[..64].copy_from_slice(&[
+                0x86, 0x80, 0x13, 0x71, 0x07, 0x00, 0x80, 0x02, 0x08, 0x00, 0x80, 0x06, 0x00, 0x00, 0x80, 0x00,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x09, 0x01, 0x00, 0x00,
+            ]);
+            let at = self.bytes_to_core(&space);
+            self.call("pci_add_function", &[num((0x07 << 3) as f64), num(at)]);
+            self.free(at);
+        }
         self.call("rtc_init", &[num(js_sys::Date::now()), num(microtick())]);
         // (boot_order: src/const.js's, CD-ROM first unless given)
         let boot_order = get(config, "boot_order").as_f64().filter(|&b| b > 0.0).unwrap_or(BOOT_ORDER_CD_FIRST as f64);

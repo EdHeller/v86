@@ -5205,6 +5205,8 @@ pub fn io_port_read8(port: i32) -> i32 {
             0xA1 => pic::portA1_read() as i32,
             0x4D0 => pic::port4D0_read() as i32,
             0x4D1 => pic::port4D1_read() as i32,
+            // SeaBIOS's smm_relocate_and_restore waits for APM status 0 (no SMM here)
+            0xB3 if !super::parallel::WORKER => 0,
             _ if super::pit::serves_read(port) => super::pit::pit_port_read(port),
             _ if super::vga_legacy::ports_serve(port, 8, 0, false) => super::vga_legacy::vga_port_read(port, 8),
             _ if super::uhci::serves(port) => super::uhci::uhci_port_read(port, 8),
