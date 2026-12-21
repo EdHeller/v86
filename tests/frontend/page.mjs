@@ -39,6 +39,8 @@ try
     await page.goto(base + "rust.html?autostart=1" + (RELAY ? "&relay=ws://relay.test/" : ""));
     await page.waitForFunction(() => window.machine && /^~%$/m.test(document.getElementById("text").textContent), null, { timeout: 120000, polling: 100 });
     console.log("shell on the page after " + ((Date.now() - t0) / 1000).toFixed(1) + " s");
+    // (the sound's WebAudio graph, its timer running since the start)
+    if(!await page.evaluate(() => !!(window.sound && window.sound.context))) throw new Error("no sound");
     await page.focus("#screen");
     // (with Shift held as a person does: keyboard.type sends the characters' keys without it)
     const SHIFTED = { "O": "KeyO", "K": "KeyK", "$": "Digit4", "(": "Digit9", ")": "Digit0", "+": "Equal" };

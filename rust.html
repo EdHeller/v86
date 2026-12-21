@@ -72,6 +72,7 @@ async function start()
         net_device: query.get("net_device") || "ne2k",
         virtio_console: !!query.get("virtio_console"),
         virtio_rng: !!query.get("virtio_rng"),
+        sound: query.get("sound") !== "0",
     });
     if(query.get("relay")) connect_relay(query.get("relay"));
     window.machine = machine;
@@ -115,8 +116,52 @@ function relay_send(frame)
     else if(socket_queue.length < 64) socket_queue.push(frame);
 }
 
-function resume() { running = true; $("pause").textContent = "Pause"; $("status").textContent = "Running"; if(!timer) run(); }
-function pause() { running = false; $("pause").textContent = "Resume"; $("status").textContent = "Paused"; }
+function resume() { running = true; $("pause").textContent = "Pause"; $("status").textContent = "Running"; start_sound(); if(!timer) run(); }
+function pause() { running = false; $("pause").textContent = "Resume"; $("status").textContent = "Paused"; if(sound) sound.context.suspend(); }
+
+// sound (src/frontend/src/sound.rs; as src/browser/rust_v86.js): the PC speaker's tone as a square wave, the SB16's
+// samples in buffers played one after another; sound=0 leaves the SB16 out and plays nothing
+let sound = null;
+function start_sound()
+{
+    if(query.get("sound") === "0" || !window.AudioContext) return;
+    if(sound) { sound.context.resume(); return; }
+    const context = new AudioContext();
+    const beep = context.createGain();
+    beep.gain.value = 0;
+    beep.connect(context.destination);
+    const oscillator = context.createOscillator();
+    oscillator.type = "square";
+    oscillator.connect(beep);
+    oscillator.start();
+    window.sound = sound = { context, beep, oscillator, next_time: 0, tone: -1 };
+    setInterval(play_sound, 10);
+}
+function play_sound()
+{
+    if(!running) return;
+    const [tone, , rate] = machine.sound_state();
+    if(tone !== sound.tone)
+    {
+        sound.tone = tone;
+        if(tone > 0) sound.oscillator.frequency.setValueAtTime(Math.min(tone, sound.oscillator.frequency.maxValue), sound.context.currentTime);
+        sound.beep.gain.setValueAtTime(tone > 0 ? 0.25 : 0, sound.context.currentTime);
+    }
+    // (at most 200 ms ahead)
+    if(sound.next_time - sound.context.currentTime > 0.2) return;
+    const samples = machine.dac_take();
+    const n = samples.length / 2;
+    if(!n || !(rate > 0)) return;
+    const buffer = sound.context.createBuffer(2, n, rate);
+    buffer.copyToChannel(samples.subarray(0, n), 0);
+    buffer.copyToChannel(samples.subarray(n), 1);
+    const source = sound.context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(sound.context.destination);
+    sound.next_time = Math.max(sound.next_time, sound.context.currentTime + 0.02);
+    source.start(sound.next_time);
+    sound.next_time += n / rate;
+}
 
 const context = $("canvas").getContext("2d");
 function draw()
