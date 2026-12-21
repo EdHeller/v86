@@ -76,7 +76,7 @@ for(const [id, expect] of PROFILES)
                 // (the JavaScript emulator's text screen has no line breaks: no line anchors then)
                 ENGINE ? expect.source.replace(/^\^/, "") : expect.source, { timeout: 120000, polling: 200 });
         }
-        if(PAGE === "debug.html" && !ENGINE && !await page.evaluate(() => !!(window.emulator && window.emulator.machine)))
+        if(PAGE === "debug.html" && !ENGINE && !await page.evaluate(() => !!(window.emulator && window.emulator.emulator && window.emulator.emulator.constructor.name === "V86")))
         {
             throw new Error("the page's emulator is not the Rust front end");
         }

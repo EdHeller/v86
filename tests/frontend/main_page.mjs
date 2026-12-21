@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // debug.html (src/browser/main.js, the page index.html is built from) with engine=rust: main.js on the Rust front end
 // through src/browser/rust_v86.js. Buildroot boots to its shell on the page's text screen, a command typed with the
-// browser's keys runs, a file sent to /mnt is read, the sound's WebAudio graph exists, then a saved state is restored. Serves the repository on a local
+// browser's keys runs, a file sent to /mnt is read, the sound's WebAudio graph exists (with the mixer's settings), then a saved state is restored. Serves the repository on a local
 // port. Needs Playwright with Chromium, build/frontend/v86_front.js, build/v86-debug.wasm and images/buildroot-bzimage68.bin.
 import fs from "node:fs";
 import http from "node:http";
@@ -51,10 +51,11 @@ try
     await wait_text(/^~%/, 180000);
     console.log("shell after", Date.now() - t0, "ms");
     if(!await page.evaluate(() => window.emulator.is_running())) throw new Error("not running");
-    // (the sound's WebAudio graph: src/browser/rust_v86.js start_sound)
-    if(!await page.evaluate(() => !!(window.emulator.audio && window.emulator.audio.context))) throw new Error("no sound");
-    // (the SB16 mixer's settings applied to the graph: Machine.mixer_state, ten numbers)
-    if(!await page.evaluate(() => window.emulator.audio.mixer_state.split(",").length === 10)) throw new Error("no mixer settings");
+    // (the sound's WebAudio graph, with the SB16 mixer's settings applied: Machine.mixer_state, ten numbers;
+    // src/frontend/src/v86api.rs start_sound, play_sound)
+    const mixer = await page.evaluate(() => window.emulator.audio_mixer_state());
+    if(typeof mixer !== "string") throw new Error("no sound");
+    if(mixer.split(",").length !== 10) throw new Error("no mixer settings: " + mixer);
     // the browser's keys
     // (Playwright's type() doesn't hold Shift for symbols, so the shifted key is pressed as a chord)
     await page.keyboard.type("echo 42");

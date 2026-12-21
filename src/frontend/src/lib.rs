@@ -23,6 +23,7 @@ mod screen;
 mod sound;
 mod state;
 mod virtio;
+mod v86api;
 mod wisp;
 
 /// src/const.js WASM_TABLE_SIZE and WASM_TABLE_OFFSET: the JIT's modules go into the table from the offset
