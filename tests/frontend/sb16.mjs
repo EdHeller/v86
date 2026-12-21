@@ -27,6 +27,7 @@ const machine = await front.Machine.create(fs.readFileSync(ROOT + (process.env.C
     fda: image,
 });
 
+let first_mixer = null;
 let serial = "", dac_on = false, rate = 0, done_at = 0, last_request = 0;
 const samples = [[], []];
 const t0 = Date.now();
@@ -34,6 +35,7 @@ while(Date.now() - t0 < 60000)
 {
     const wait = machine.run_slice();
     serial += new TextDecoder().decode(machine.take_serial());
+    if(!first_mixer) first_mixer = Array.from(machine.mixer_state());
     const [, dac, r] = machine.sound_state();
     if(dac) dac_on = true;
     if(r) rate = r;
@@ -53,7 +55,34 @@ while(Date.now() - t0 < 60000)
 }
 fs.rmSync(dir, { recursive: true });
 
-const failures = [];
+// the mixer (src/frontend/src/sound.rs Mixer, as src/browser/speaker.js): after the reset (the first slice, before
+// tests/devices/sb16.asm sets its own volumes) master and DAC at -14 dB
+// (registers 0x30-0x33 = 24 << 3), the PC speaker at -18 dB (0x3B = 0), gains, treble and bass at 0 dB
+const mixer_failures = [];
+const near = (got, want) => got.length === want.length && got.every((v, i) => Math.abs(v - want[i]) < 1e-4);
+const db = d => Math.pow(10, d / 20);
+const mixer_reset = [db(-14), db(-14), db(-14), db(-14), db(-18), db(-18), 0, 0, 0, 0];
+const after_reset = first_mixer;
+if(!near(after_reset, mixer_reset)) mixer_failures.push(`mixer after reset ${after_reset}, expected ${mixer_reset}`);
+// through the mixer's ports (0x224 the index, 0x225 the data): master left 0 dB, treble left +14 dB (0xF0 >> 3 = 30)
+const write = (index, value) => { machine.core_call("sb16_port_write", [0x224, index]); machine.core_call("sb16_port_write", [0x225, value]); };
+write(0x30, 0xF8);
+write(0x44, 0xF0);
+write(0x41, 0x80); // gain left +12 dB
+machine.run_slice();
+const now = Array.from(machine.mixer_state());
+const mixer_set = [db(12), now[1], db(-14), db(-14), db(-18), db(-18), 14, 0, 0, 0];
+const after_set = Array.from(machine.mixer_state());
+if(!near(after_set, mixer_set)) mixer_failures.push(`mixer after writes ${after_set}, expected ${mixer_set}`);
+// a state keeps the registers: restored, the same settings (sb16_mixer_full_update)
+const state = machine.save_state();
+write(0x30, 0xC0);
+machine.run_slice();
+machine.restore_state(state);
+const after_restore = Array.from(machine.mixer_state());
+if(!near(after_restore, mixer_set)) mixer_failures.push(`mixer after restore ${after_restore}, expected ${mixer_set}`);
+
+const failures = [...mixer_failures];
 const out = serial.slice(serial.indexOf("AA"));
 if(out !== EXPECTED) failures.push(`serial "${out}", expected "${EXPECTED}"`);
 if(samples[0].length !== 256 || samples[1].length !== 256) failures.push(`${samples[0].length}/${samples[1].length} samples, expected 256`);

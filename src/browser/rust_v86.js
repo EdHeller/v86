@@ -186,21 +186,68 @@ RustV86.prototype.run_slice = function()
 // --- sound ---
 
 /** (on the first run: browsers start audio only after the user did something, as the start button) */
+/**
+ * The SB16 mixer's graph (src/browser/speaker.js SpeakerMixer): per channel the DAC's and the PC speaker's volumes,
+ * then the treble (2000 Hz high shelf), the bass (200 Hz low shelf) and the master volume
+ * @param {!AudioContext} context
+ */
+function create_mixer(context)
+{
+    const merger = context.createChannelMerger(2);
+    merger.connect(context.destination);
+    const dac = context.createChannelSplitter(2);
+    const mixer = { dac, dac_gain: [], speaker: [], treble: [], bass: [], master: [] };
+    for(let channel = 0; channel < 2; channel++)
+    {
+        const treble = context.createBiquadFilter(), bass = context.createBiquadFilter(), master = context.createGain();
+        treble.type = "highshelf";
+        treble.frequency.value = 2000;
+        bass.type = "lowshelf";
+        bass.frequency.value = 200;
+        const dac_gain = context.createGain(), speaker = context.createGain();
+        dac.connect(dac_gain, channel);
+        dac_gain.connect(treble);
+        speaker.connect(treble);
+        treble.connect(bass);
+        bass.connect(master);
+        master.connect(merger, 0, channel);
+        mixer.dac_gain.push(dac_gain);
+        mixer.speaker.push(speaker);
+        mixer.treble.push(treble);
+        mixer.bass.push(bass);
+        mixer.master.push(master);
+    }
+    return mixer;
+}
+
+/** Machine.mixer_state's numbers (src/frontend/src/sound.rs) on the graph */
+function apply_mixer(mixer, state, time)
+{
+    for(let channel = 0; channel < 2; channel++)
+    {
+        mixer.master[channel].gain.setValueAtTime(state[channel], time);
+        mixer.dac_gain[channel].gain.setValueAtTime(state[2 + channel], time);
+        mixer.speaker[channel].gain.setValueAtTime(state[4 + channel], time);
+        mixer.treble[channel].gain.setValueAtTime(state[6 + channel], time);
+        mixer.bass[channel].gain.setValueAtTime(state[8 + channel], time);
+    }
+}
+
 RustV86.prototype.start_sound = function()
 {
     const AudioContext = window.AudioContext || window["webkitAudioContext"];
     if(this.audio || this.options.disable_speaker || !AudioContext) return;
     const context = new AudioContext();
-    const master = context.createGain();
-    master.connect(context.destination);
+    const mixer = create_mixer(context);
     const beep = context.createGain();
     beep.gain.value = 0;
-    beep.connect(master);
+    beep.connect(mixer.speaker[0]);
+    beep.connect(mixer.speaker[1]);
     const oscillator = context.createOscillator();
     oscillator.type = "square";
     oscillator.connect(beep);
     oscillator.start();
-    this.audio = { context, master, beep, oscillator, next_time: 0, tone: -1 };
+    this.audio = { context, mixer, beep, oscillator, next_time: 0, tone: -1, mixer_state: "" };
     this.audio_timer = setInterval(() => this.play_sound(), 10);
 };
 
@@ -209,6 +256,12 @@ RustV86.prototype.play_sound = function()
     const a = this.audio, m = this.machine;
     if(!a || !m || !this.running) return;
     const [tone, , rate] = m["sound_state"]();
+    const mixer_state = m["mixer_state"]();
+    if(String(mixer_state) !== a.mixer_state)
+    {
+        a.mixer_state = String(mixer_state);
+        apply_mixer(a.mixer, mixer_state, a.context.currentTime);
+    }
     if(tone !== a.tone)
     {
         a.tone = tone;
@@ -225,7 +278,7 @@ RustV86.prototype.play_sound = function()
     buffer.copyToChannel(samples.subarray(n), 1);
     const source = a.context.createBufferSource();
     source.buffer = buffer;
-    source.connect(a.master);
+    source.connect(a.mixer.dac);
     a.next_time = Math.max(a.next_time, a.context.currentTime + 0.02);
     source.start(a.next_time);
     a.next_time += n / rate;

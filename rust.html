@@ -122,27 +122,59 @@ function resume() { running = true; $("pause").textContent = "Pause"; $("status"
 function pause() { running = false; $("pause").textContent = "Resume"; $("status").textContent = "Paused"; if(sound) sound.context.suspend(); }
 
 // sound (src/frontend/src/sound.rs; as src/browser/rust_v86.js): the PC speaker's tone as a square wave, the SB16's
-// samples in buffers played one after another; sound=0 leaves the SB16 out and plays nothing
+// samples in buffers played one after another, through the SB16 mixer's volumes, treble and bass (machine.mixer_state);
+// sound=0 leaves the SB16 out and plays nothing
 let sound = null;
+function create_mixer(context)
+{
+    const merger = context.createChannelMerger(2), dac = context.createChannelSplitter(2);
+    merger.connect(context.destination);
+    const mixer = { dac, dac_gain: [], speaker: [], treble: [], bass: [], master: [] };
+    for(let channel = 0; channel < 2; channel++)
+    {
+        const treble = context.createBiquadFilter(), bass = context.createBiquadFilter(), master = context.createGain();
+        const dac_gain = context.createGain(), speaker = context.createGain();
+        treble.type = "highshelf"; treble.frequency.value = 2000;
+        bass.type = "lowshelf"; bass.frequency.value = 200;
+        dac.connect(dac_gain, channel);
+        dac_gain.connect(treble); speaker.connect(treble); treble.connect(bass); bass.connect(master);
+        master.connect(merger, 0, channel);
+        for(const [name, node] of Object.entries({ dac_gain, speaker, treble, bass, master })) mixer[name].push(node);
+    }
+    return mixer;
+}
+function apply_mixer(mixer, state, time)
+{
+    ["master", "dac_gain", "speaker", "treble", "bass"].forEach((name, i) =>
+        mixer[name].forEach((node, channel) => node.gain.setValueAtTime(state[2 * i + channel], time)));
+}
 function start_sound()
 {
     if(query.get("sound") === "0" || !window.AudioContext) return;
     if(sound) { sound.context.resume(); return; }
     const context = new AudioContext();
+    const mixer = create_mixer(context);
     const beep = context.createGain();
     beep.gain.value = 0;
-    beep.connect(context.destination);
+    beep.connect(mixer.speaker[0]);
+    beep.connect(mixer.speaker[1]);
     const oscillator = context.createOscillator();
     oscillator.type = "square";
     oscillator.connect(beep);
     oscillator.start();
-    window.sound = sound = { context, beep, oscillator, next_time: 0, tone: -1 };
+    window.sound = sound = { context, mixer, beep, oscillator, next_time: 0, tone: -1, mixer_state: "" };
     setInterval(play_sound, 10);
 }
 function play_sound()
 {
     if(!running) return;
     const [tone, , rate] = machine.sound_state();
+    const mixer_state = machine.mixer_state();
+    if(String(mixer_state) !== sound.mixer_state)
+    {
+        sound.mixer_state = String(mixer_state);
+        apply_mixer(sound.mixer, mixer_state, sound.context.currentTime);
+    }
     if(tone !== sound.tone)
     {
         sound.tone = tone;
@@ -159,7 +191,7 @@ function play_sound()
     buffer.copyToChannel(samples.subarray(n), 1);
     const source = sound.context.createBufferSource();
     source.buffer = buffer;
-    source.connect(sound.context.destination);
+    source.connect(sound.mixer.dac);
     sound.next_time = Math.max(sound.next_time, sound.context.currentTime + 0.02);
     source.start(sound.next_time);
     sound.next_time += n / rate;

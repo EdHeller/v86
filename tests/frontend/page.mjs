@@ -41,6 +41,8 @@ try
     console.log("shell on the page after " + ((Date.now() - t0) / 1000).toFixed(1) + " s");
     // (the sound's WebAudio graph, its timer running since the start)
     if(!await page.evaluate(() => !!(window.sound && window.sound.context))) throw new Error("no sound");
+    // (the SB16 mixer's settings applied to the graph: Machine.mixer_state, ten numbers)
+    if(!await page.evaluate(() => window.sound.mixer_state.split(",").length === 10)) throw new Error("no mixer settings");
     await page.focus("#screen");
     // (with Shift held as a person does: keyboard.type sends the characters' keys without it)
     const SHIFTED = { "O": "KeyO", "K": "KeyK", "$": "Digit4", "(": "Digit9", ")": "Digit0", "+": "Equal" };

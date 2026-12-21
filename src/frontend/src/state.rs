@@ -226,6 +226,12 @@ impl Machine {
         self.mouse_pending = false;
         self.typing.clear();
         self.next_key = 0.0;
+        // the SB16 mixer's settings from its restored registers (src/sb16.js set_state)
+        if self.sound_present {
+            self.sound.mixer = Default::default();
+            self.call("sb16_mixer_full_update", &[]);
+            self.drain_events();
+        }
         // the whole screen again
         self.complete_replot();
         self.complete_redraw();

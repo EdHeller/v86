@@ -39,6 +39,8 @@ try
     if(!await page.evaluate(() => window.emulator.is_running())) throw new Error("not running");
     // (the sound's WebAudio graph: src/browser/rust_v86.js start_sound)
     if(!await page.evaluate(() => !!(window.emulator.audio && window.emulator.audio.context))) throw new Error("no sound");
+    // (the SB16 mixer's settings applied to the graph: Machine.mixer_state, ten numbers)
+    if(!await page.evaluate(() => window.emulator.audio.mixer_state.split(",").length === 10)) throw new Error("no mixer settings");
     // the browser's keys
     // (Playwright's type() doesn't hold Shift for symbols, so the shifted key is pressed as a chord)
     await page.keyboard.type("echo 42");
