@@ -57,6 +57,11 @@ struct Core {
     console_output: RefCell<Vec<Vec<u8>>>,
     /// virtio-input: the core's index of its transport, and whether it is the keyboard (else the tablet)
     virtio_input: std::cell::Cell<Option<(i32, bool)>>,
+    /// virtio-balloon: the core's index of its transport
+    virtio_balloon: std::cell::Cell<Option<i32>>,
+    /// virtio-snd's output, and whether there is a virtio-snd
+    snd: RefCell<virtio::SndOutput>,
+    has_snd: std::cell::Cell<bool>,
     /// the 9p filesystem (src/frontend/src/fs9p.rs)
     fs9p: RefCell<Option<fs9p::Fs>>,
     /// the JIT's modules compiling now (a state is saved and restored without any: src/frontend/src/state.rs)
@@ -203,7 +208,7 @@ impl Machine {
             floppies: RefCell::new([Vec::new(), Vec::new()]),
             ide_drives: RefCell::new(Default::default()),
             network: RefCell::new(Default::default()),
-            virtio: Default::default(), console_output: Default::default(), virtio_input: Default::default(), fs9p: Default::default(),
+            virtio: Default::default(), console_output: Default::default(), virtio_input: Default::default(), virtio_balloon: Default::default(), snd: Default::default(), has_snd: Default::default(), fs9p: Default::default(),
             jit_in_flight: Default::default(), core_hash: state::hash(&core_bytes.to_vec()) });
 
         let mut machine = Machine { core: shared, _imports: closures, serial: Vec::new(), display: screen::Display::new(), keys_down: Vec::new(), mouse_pending: false,
@@ -416,6 +421,20 @@ impl Machine {
             let core = core.as_ref().unwrap();
             let d = core.virtio_input_setup(keyboard).map_err(|e| JsValue::from_str(&e))?;
             core.virtio_input.set(Some((d, keyboard)));
+        }
+        // virtio-snd (virtio_snd: true): its samples go to the page as the SB16's do
+        if get(config, "virtio_snd").as_bool() == Some(true) {
+            let core = self.core.borrow();
+            let core = core.as_ref().unwrap();
+            core.virtio_snd_setup().map_err(|e| JsValue::from_str(&e))?;
+            core.has_snd.set(true);
+        }
+        // virtio-balloon (virtio_balloon: true)
+        if get(config, "virtio_balloon").as_bool() == Some(true) {
+            let core = self.core.borrow();
+            let core = core.as_ref().unwrap();
+            let d = core.virtio_balloon_setup().map_err(|e| JsValue::from_str(&e))?;
+            core.virtio_balloon.set(Some(d));
         }
         // virtio-blk (virtio_blk: its image; virtio_blk_readonly)
         if let Some(image) = image("virtio_blk") {

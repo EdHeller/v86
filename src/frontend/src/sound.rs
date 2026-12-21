@@ -6,6 +6,7 @@
 // gains, treble and bass (src/browser/speaker.js's mixer) are not applied yet.
 // Also kept: whether the guest turned the PS/2 mouse on and the VMware pointer's mode; the guest's clipboard
 // texts are taken (and dropped) so they don't pile up; the serial and parallel lines' events are dropped.
+// virtio-snd's samples (src/frontend/src/virtio.rs) are taken by dac_take as well.
 
 use super::Machine;
 use js_sys::{Float32Array, Float64Array, Int32Array};
@@ -77,20 +78,44 @@ impl Machine {
 impl Machine {
     /// The sound's state: [the PC speaker's tone in Hz (0: silent: its gate closed, or counter 2 not in mode 3),
     /// the DAC on (1) or off (0), its sampling rate]
+    /// (virtio-snd, when there is one and it played: its stream as the DAC, as src/virtio_snd.js tells the speaker)
     pub fn sound_state(&self) -> Vec<f64> {
         let s = &self.sound;
+        let snd_rate = {
+            let core = self.core.borrow();
+            let core = core.as_ref().unwrap();
+            if core.has_snd.get() { core.snd.borrow().rate } else { 0.0 }
+        };
         let tone = if s.speaker_gate && s.speaker_mode == 3 && s.speaker_reload > 0 {
             OSCILLATOR_FREQ * 1000.0 / s.speaker_reload as f64
         }
         else {
             0.0
         };
+        if snd_rate > 0.0 && !s.dac_enabled {
+            return vec![tone, 1.0, snd_rate];
+        }
         vec![tone, s.dac_enabled as i32 as f64, s.dac_rate]
     }
 
     /// The SB16's next samples (src/sb16.js "dac-request-data", dac_send): the left channel's, then the right's
     /// (as many), empty when it has none
+    /// (virtio-snd's samples first, when it played some)
     pub fn dac_take(&self) -> Float32Array {
+        {
+            let core = self.core.borrow();
+            let core = core.as_ref().unwrap();
+            let mut out = core.snd.borrow_mut();
+            if !out.left.is_empty() {
+                let n = out.left.len() as u32;
+                let samples = Float32Array::new_with_length(2 * n);
+                samples.subarray(0, n).copy_from(&out.left);
+                samples.subarray(n, 2 * n).copy_from(&out.right);
+                out.left.clear();
+                out.right.clear();
+                return samples;
+            }
+        }
         if !self.sound_present {
             return Float32Array::new_with_length(0);
         }

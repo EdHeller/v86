@@ -56,6 +56,20 @@ pub(crate) enum Kind {
     P9 { tag: Vec<u8> },
     /// virtio-input (src/virtio_input.js): the configuration by (select, subsel) and the selected entry
     Input { config: Vec<((u8, u8), Vec<u8>)>, select: u8, subsel: u8 },
+    /// virtio-balloon (src/virtio_balloon.js): its counts are the core model's; the last statistics and the bytes
+    /// zeroed by the last free page hinting, as they came
+    Balloon { stats: Option<Vec<(u16, f64)>>, zeroed: Option<i32> },
+    /// virtio-snd (src/virtio_snd.js): one output stream, the core's model; its samples go to Core::snd
+    Snd,
+}
+
+/// What virtio-snd played, for the page (src/frontend/src/sound.rs dac_take): its rate, and the samples not yet
+/// taken (at most two seconds' worth: older ones go)
+#[derive(Default)]
+pub(crate) struct SndOutput {
+    pub rate: f64,
+    pub left: Vec<f32>,
+    pub right: Vec<f32>,
 }
 
 pub(crate) struct Device {
@@ -101,7 +115,9 @@ impl Device {
                 2 => ports as i32,
                 _ => 0,
             },
-            Kind::Rng => 0,
+            Kind::Rng | Kind::Balloon { .. } => 0,
+            // jacks, streams, channel maps
+            Kind::Snd => match field { 1 | 2 => 1, _ => 0 },
             // select, subsel, the selected entry's size, reserved, its bytes as 32 dwords
             Kind::Input { ref config, select, subsel } => {
                 let entry = config.iter().find(|(key, _)| *key == (select, subsel)).map(|(_, v)| &v[..]).unwrap_or(&[]);
@@ -245,6 +261,10 @@ impl Core {
     /// models'
     pub(crate) fn virtio_event(&self, d: i32, kind: i32, _value: i32) {
         let is_9p = matches!(self.virtio.borrow().iter().find(|x| x.core == d).map(|x| &x.kind), Some(Kind::P9 { .. }));
+        let is_snd = matches!(self.virtio.borrow().iter().find(|x| x.core == d).map(|x| &x.kind), Some(Kind::Snd));
+        if kind == EVENT_RESET && is_snd {
+            self.call("virtio_snd_reset", &[]);
+        }
         if kind == EVENT_RESET {
             if is_9p {
                 self.fs9p_reset();
@@ -278,6 +298,11 @@ impl Core {
             Some(device) => device,
             None => return 0,
         };
+        // (virtio-balloon: num_pages, actual, free_page_hint_cmd_id from the core's model)
+        if let Kind::Balloon { .. } = device.kind {
+            let field = offset as u32 / 4;
+            return if field < 3 { self.balloon_state(d).get_index(field) } else { 0 };
+        }
         let size = size & 0xFF;
         let mut start = 0;
         for (i, &bytes) in device.devcfg.iter().enumerate() {
@@ -306,6 +331,51 @@ impl Core {
                 let mut out = self.console_output.borrow_mut();
                 if let Some(port) = out.get_mut(kind as usize) {
                     port.extend_from_slice(&bytes());
+                }
+            },
+            // statistics (tag and value pairs, 10 bytes each), the end of free page hinting (the bytes zeroed)
+            Some(Kind::Balloon { stats, zeroed }) => {
+                let data = bytes();
+                if kind == 0 {
+                    *stats = Some(data.chunks_exact(10).map(|c| {
+                        (u16::from_le_bytes([c[0], c[1]]), u64::from_le_bytes(c[2..10].try_into().unwrap()) as f64)
+                    }).collect());
+                }
+                else if kind == 1 && data.len() >= 4 {
+                    *zeroed = Some(i32::from_le_bytes(data[..4].try_into().unwrap()));
+                }
+            },
+            // the stream started (odd kinds: its rate), or samples (even: kind >> 1 is the format: bit 0 S32, bits
+            // 1-3 the channels, bits 4 on the rate)
+            Some(Kind::Snd) => {
+                let data = bytes();
+                let mut out = self.snd.borrow_mut();
+                if kind & 1 != 0 {
+                    if data.len() >= 4 {
+                        out.rate = u32::from_le_bytes(data[..4].try_into().unwrap()) as f64;
+                    }
+                    return;
+                }
+                let k = kind as u32 >> 1;
+                let (s32, channels) = (k & 1 != 0, (k >> 1 & 7).max(1) as usize);
+                out.rate = (k >> 4) as f64;
+                let width = if s32 { 4 } else { 2 };
+                for frame in data.chunks_exact(width * channels) {
+                    let sample = |at: usize| if s32 {
+                        i32::from_le_bytes(frame[at..at + 4].try_into().unwrap()) as f32 / 2147483648.0
+                    }
+                    else {
+                        i16::from_le_bytes([frame[at], frame[at + 1]]) as f32 / 32768.0
+                    };
+                    let l = sample(0);
+                    out.left.push(l);
+                    out.right.push(if channels == 1 { l } else { sample(width) });
+                }
+                let keep = (2.0 * out.rate.max(8000.0)) as usize;
+                if out.left.len() > keep {
+                    let drop = out.left.len() - keep;
+                    out.left.drain(..drop);
+                    out.right.drain(..drop);
                 }
             },
             Some(Kind::Net { mac, .. }) => {
@@ -381,6 +451,51 @@ impl Core {
             devcfg: Some(devcfg),
         }, Kind::Input { config, select: 0, subsel: 0 })?;
         self.call("virtio_input_attach", &[num(d as f64)]);
+        Ok(d)
+    }
+
+    /// virtio-snd as src/virtio_snd.js makes it (00:0f.0, ports 0x7800...: control, event, transmit and receive
+    /// queues), its model the core's
+    pub(crate) fn virtio_snd_setup(&self) -> Result<(), String> {
+        let d = self.virtio_add(Options {
+            pci_id: 0x0F << 3,
+            device_id: 0x1059,
+            subsystem_device_id: 25,
+            ports: [0x7800, 0x7900, 0x7700, 0x7600],
+            features: vec![VIRTIO_F_VERSION_1],
+            queues: vec![(64, 0), (64, 1), (64, 2), (64, 3)],
+            notify_handlers: 4,
+            class_code: 0x040100,
+            single_handler: false,
+            devcfg: Some(vec![4, 4, 4]),
+        }, Kind::Snd)?;
+        self.call("virtio_snd_attach", &[num(d as f64)]);
+        Ok(())
+    }
+
+    /// The core's virtio-balloon counts: num_pages, actual, free_page_hint_cmd_id, bytes zeroed
+    pub(crate) fn balloon_state(&self, d: i32) -> Int32Array {
+        let at = self.call("virtio_balloon_state", &[num(d as f64)]).as_f64().unwrap_or(0.0) as u32;
+        Int32Array::new_with_byte_offset_and_length(&self.memory.buffer(), at, 4)
+    }
+
+    /// virtio-balloon as src/virtio_balloon.js makes it (00:0b.0, ports 0xD800...: inflate, deflate, statistics,
+    /// free page hints), its model the core's: the core's index of its transport
+    pub(crate) fn virtio_balloon_setup(&self) -> Result<i32, String> {
+        // VIRTIO_BALLOON_F_STATS_VQ, _FREE_PAGE_HINT
+        let d = self.virtio_add(Options {
+            pci_id: 0x0B << 3,
+            device_id: 0x1045,
+            subsystem_device_id: 5,
+            ports: [0xD800, 0xD900, 0xD700, 0xD600],
+            features: vec![1, 3, VIRTIO_F_VERSION_1],
+            queues: vec![(32, 0), (32, 0), (2, 1), (64, 2)],
+            notify_handlers: 3,
+            class_code: 0x000200,
+            single_handler: false,
+            devcfg: Some(vec![4, 4, 4]),
+        }, Kind::Balloon { stats: None, zeroed: None })?;
+        self.call("virtio_balloon_attach", &[num(d as f64)]);
         Ok(d)
     }
 
@@ -533,11 +648,80 @@ impl Core {
     }
 }
 
+impl Machine {
+    /// With the core and virtio-balloon's index, if there is one
+    fn balloon(&self, f: impl FnOnce(&Core, i32)) {
+        let core = self.core.borrow();
+        let core = core.as_ref().unwrap();
+        if let Some(d) = core.virtio_balloon.get() {
+            f(core, d);
+        }
+    }
+}
+
 #[wasm_bindgen]
 impl Machine {
     /// virtio-blk's image as it is now (undefined without one)
     pub fn virtio_blk_image(&self) -> Option<Uint8Array> {
         self.core.borrow().as_ref().unwrap().virtio_blk_image().map(|i| Uint8Array::from(&i[..]))
+    }
+
+    /// virtio-balloon (src/virtio_balloon.js Inflate, Deflate): the balloon's target grows or shrinks by `pages`
+    /// (4 KB each); the driver gives pages up or takes them back
+    pub fn balloon_inflate(&self, pages: i32) { self.balloon(|core, d| {
+        let state = core.balloon_state(d);
+        state.set_index(0, state.get_index(0) + pages);
+        core.call("virtio_balloon_config_changed", &[num(d as f64)]);
+    }); }
+
+    pub fn balloon_deflate(&self, pages: i32) { self.balloon_inflate(-pages) }
+
+    /// The balloon's target and the pages the driver gave up: [num_pages, actual] (empty: no balloon)
+    pub fn balloon_pages(&self) -> Vec<i32> {
+        let mut out = vec![];
+        self.balloon(|core, d| { let s = core.balloon_state(d); out = vec![s.get_index(0), s.get_index(1)]; });
+        out
+    }
+
+    /// The driver's memory statistics asked for (src/virtio_balloon.js GetStats); they come in a later slice:
+    /// balloon_take_stats
+    pub fn balloon_get_stats(&self) { self.balloon(|core, d| { core.call("virtio_balloon_get_stats", &[num(d as f64)]); }); }
+
+    /// The statistics that came since the last call: { MEMFREE: bytes, ... } (src/virtio_balloon.js STAT_NAMES), or
+    /// undefined
+    pub fn balloon_take_stats(&self) -> JsValue {
+        const NAMES: [&str; 10] = ["SWAP_IN", "SWAP_OUT", "MAJFLT", "MINFLT", "MEMFREE", "MEMTOT", "AVAIL", "CACHES",
+            "HTLB_PGALLOC", "HTLB_PGFAIL"];
+        let core = self.core.borrow();
+        let mut devices = core.as_ref().unwrap().virtio.borrow_mut();
+        for device in devices.iter_mut() {
+            if let Kind::Balloon { stats, .. } = &mut device.kind {
+                if let Some(stats) = stats.take() {
+                    let o = js_sys::Object::new();
+                    for (tag, value) in stats {
+                        if let Some(name) = NAMES.get(tag as usize) {
+                            let _ = js_sys::Reflect::set(&o, &JsValue::from_str(name), &num(value));
+                        }
+                    }
+                    return o.into();
+                }
+            }
+        }
+        JsValue::UNDEFINED
+    }
+
+    /// Free page hinting (src/virtio_balloon.js Cleanup): the pages the guest hints free are zeroed (a smaller
+    /// state); its end comes in a later slice: balloon_take_zeroed
+    pub fn balloon_cleanup(&self) { self.balloon(|core, d| { core.call("virtio_balloon_cleanup", &[num(d as f64)]); }); }
+
+    /// The bytes the last free page hinting zeroed, once it ended (since the last call), or undefined
+    pub fn balloon_take_zeroed(&self) -> Option<i32> {
+        let core = self.core.borrow();
+        let mut devices = core.as_ref().unwrap().virtio.borrow_mut();
+        devices.iter_mut().find_map(|device| match &mut device.kind {
+            Kind::Balloon { zeroed, .. } => zeroed.take(),
+            _ => None,
+        })
     }
 
     /// What the guest wrote to a virtio-console port since the last call (/dev/hvc0 is port 0)
