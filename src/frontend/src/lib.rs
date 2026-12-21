@@ -326,7 +326,6 @@ impl Machine {
     fn free(&self, at: f64) { self.call("v86_free", &[num(at)]); }
 
     /// An fw_cfg file (src/cpu.js option_rom_to_core)
-    #[allow(dead_code)]
     fn option_rom(&self, name: &str, data: &[u8]) {
         let name_at = self.bytes_to_core(name.as_bytes());
         let data_at = self.bytes_to_core(data);
@@ -367,7 +366,7 @@ impl Machine {
 
         // the kernel, its initrd and command line, and the option ROM that starts it (src/cpu.js kernel_to_core)
         if let Some(bzimage) = bytes("bzimage") {
-            let rd = initrd.unwrap_or_default();
+            let rd = initrd.clone().unwrap_or_default();
             let cmdline = get(config, "cmdline").as_string().unwrap_or_default();
             let bz_at = self.bytes_to_core(&bzimage);
             let rd_at = self.bytes_to_core(&rd);
@@ -378,6 +377,25 @@ impl Machine {
             self.free(rd_at);
             self.free(cmd_at);
             // (boot_load_kernel added the option ROM genroms/kernel.bin that starts it)
+        }
+        // a multiboot kernel (multiboot), with initrd as its module and cmdline (src/rust/cpu/multiboot.rs): the core
+        // keeps it, and its option ROM loads it through port 0xF4 once SeaBIOS is done
+        else if let Some(kernel) = bytes("multiboot") {
+            let rd = initrd.unwrap_or_default();
+            let cmdline = get(config, "cmdline").as_string().unwrap_or_default();
+            let k_at = self.bytes_to_core(&kernel);
+            let rd_at = self.bytes_to_core(&rd);
+            let cmd_at = self.bytes_to_core(cmdline.as_bytes());
+            let rom_at = self.call("multiboot_prepare", &[num(k_at), num(kernel.len() as f64), num(rd_at), num(rd.len() as f64),
+                num(cmd_at), num(cmdline.len() as f64)]).as_f64().unwrap_or(0.0) as u32;
+            self.free(k_at);
+            self.free(rd_at);
+            self.free(cmd_at);
+            if rom_at == 0 {
+                return Err(JsValue::from_str("multiboot: no multiboot header in the image"));
+            }
+            let rom = Uint8Array::new_with_byte_offset_and_length(&self.memory(), rom_at, 0x200).to_vec();
+            self.option_rom("genroms/multiboot.bin", &rom);
         }
 
         // the devices in the core that a serial console machine needs (src/cpu.js CPU.init, in its order)

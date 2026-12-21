@@ -5210,6 +5210,7 @@ pub fn io_port_read8(port: i32) -> i32 {
             _ if super::uhci::serves(port) => super::uhci::uhci_port_read(port, 8),
             _ if super::virtio_pci::serves(port) => super::virtio_pci::port_read(port, 8),
             _ if super::sb16::serves(port) => super::sb16::port_read(port),
+            _ if super::multiboot::serves(port) => 0,
             _ if super::fw_cfg::serves(port) => super::fw_cfg::fw_cfg_read(),
             _ if super::ide::core_serves(port, 8) => super::ide::ide_core_read(port, 8),
             _ if super::ide::serves(port, false) => super::ide::ide_port_read(port),
@@ -5275,6 +5276,9 @@ pub fn io_port_machine_write(port: i32, size: i32, value: i32) {
 }
 pub fn io_port_read16(port: i32) -> i32 {
     unsafe {
+        if super::multiboot::serves(port) {
+            return 0;
+        }
         if super::vga_legacy::dispi_serves(port, 16) {
             return super::vga_legacy::dispi_port_read(port);
         }
@@ -5311,6 +5315,9 @@ pub fn io_port_read16(port: i32) -> i32 {
 }
 pub fn io_port_read32(port: i32) -> i32 {
     unsafe {
+        if super::multiboot::serves(port) {
+            return super::multiboot::multiboot_load();
+        }
         if super::acpi::serves(port, 32) {
             return super::acpi::acpi_port_read(port, 32);
         }

@@ -7,7 +7,7 @@
 // Sound: the PC speaker as a square wave and the SB16's samples, played with WebAudio (unless disable_speaker).
 //
 // Not there (yet): async (partly loaded) disks and split images, saved states of the JavaScript emulator
-// (initial_state), multiboot kernels, ACPI, wisp relays, changing or ejecting disks at run time.
+// (initial_state), ACPI, wisp relays, changing or ejecting disks at run time.
 
 /** @const */
 const FRONT_END = "build/frontend/v86_front.js";
@@ -109,14 +109,13 @@ RustV86.prototype.init = async function()
     const o = this.options;
     const front = await import_module(new URL(FRONT_END, location.href).href);
     await front["default"]();
-    const names = ["bios", "vga_bios", "fda", "fdb", "hda", "hdb", "cdrom", "bzimage", "initrd"];
+    const names = ["bios", "vga_bios", "fda", "fdb", "hda", "hdb", "cdrom", "bzimage", "initrd", "multiboot"];
     const files = {};
     const wanted = names.filter(name => o[name]);
     for(const [i, name] of wanted.entries())
     {
         files[name] = await this.load(o[name], name, i, wanted.length + 1);
     }
-    if(o.multiboot) console.warn("v86 (Rust): multiboot kernels are not supported yet");
     if(o.initial_state) console.warn("v86 (Rust): a JavaScript emulator's state is not restored; booting instead");
     const core = await this.load({ url: o.wasm_path || "build/v86.wasm" }, "wasm", wanted.length, wanted.length + 1);
 
