@@ -1480,6 +1480,7 @@ function onload()
             id: "icaros",
             name: "Icaros Desktop",
             memory_size: 512 * 1024 * 1024,
+            acpi: true,
             cdrom: {
                 url: host + "icaros-pc-i386-2.3/.iso",
                 size: 726511616,

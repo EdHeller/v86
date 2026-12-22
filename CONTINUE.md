@@ -95,7 +95,7 @@ from plan.md. D is done (branch Vibe-Claude-rust-only-v86api), E1 and E2 are don
 2026-12-22: after A-E, at the user's request: every site profile tested (tools/port/os_check.mjs, through
 tools/port/os_server.mjs, which caches i.copy.sh's images in images/upstream/), five Rust-engine bugs fixed, the
 page's list cut to the systems that boot, the page redesigned. Then 9legacy and OpenBSD from scratch fixed (core:
-16-bit IP wrap, double/triple faults, CR3's low bits, the MP table hidden without ACPI; plan.md). Open: Icaros, and the
+16-bit IP wrap, double/triple faults, CR3's low bits, the MP table hidden without ACPI; plan.md), and Icaros (ACPI on). Open: the
 .zst/4 GB image fixes still to apply on the v86api branch.
 `tests/frontend/arch_state.mjs` needs `images/arch-dl/arch_state-v3.bin.zst` (from https://i.copy.sh/, not in git);
 without it the test is skipped.
