@@ -171,8 +171,8 @@ pub(crate) async fn fetch_range(url: &str, start: u64, end: u64) -> Result<Vec<u
     let array_buffer: Function = get(&response, "arrayBuffer").dyn_into()?;
     let bytes = Uint8Array::new(&JsFuture::from(array_buffer.call0(&response)?.dyn_into::<Promise>()?).await?).to_vec();
     if status == 200 {
-        let to = (end as usize).min(bytes.len());
-        return Ok(bytes[(start as usize).min(to)..to].to_vec());
+        let to = end.min(bytes.len() as u64);
+        return Ok(bytes[start.min(to) as usize..to as usize].to_vec());
     }
     Ok(bytes)
 }
@@ -211,7 +211,8 @@ async fn fetch_span(shared: &Shared, url: &str, parts: Option<&Parts>, size: u64
         out.extend_from_slice(&bytes);
         at += chunk;
     }
-    out.truncate((size.max(first) - first) as usize);
+    // (compared as u64: usize is 32 bits here, and images can be 4 GB and more)
+    out.truncate((size.max(first) - first).min(out.len() as u64) as usize);
     Ok((first, out))
 }
 

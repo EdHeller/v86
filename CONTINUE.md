@@ -92,6 +92,10 @@ JS-emulator states with virtio devices are restored too (round 15 passed).
 None. A, B and C are done. E2's changes (the Closure errors, so index.html's build/v86_all.js builds) are ready in
 the worktree /home/user/e2 (src/externs.js, Makefile ARCH_PLUGINS for v86_all); if that worktree is gone, redo E2
 from plan.md. D is done (branch Vibe-Claude-rust-only-v86api), E1 and E2 are done (2026-12-22): the list A-E is finished. The work was stopped there on the user's instruction and the overnight scheduled tasks were deleted; wait for the user before starting anything new. The user said: stop the work (and the scheduled tasks) after E2 is finished.
+2026-12-22: after A-E, at the user's request: every site profile tested (tools/port/os_check.mjs, through
+tools/port/os_server.mjs, which caches i.copy.sh's images in images/upstream/), five Rust-engine bugs fixed, the
+page's list cut to the systems that boot, the page redesigned. Open: 9legacy (see plan.md, 2026-12-22), and the
+.zst/4 GB image fixes still to apply on the v86api branch.
 `tests/frontend/arch_state.mjs` needs `images/arch-dl/arch_state-v3.bin.zst` (from https://i.copy.sh/, not in git);
 without it the test is skipped.
 
@@ -107,11 +111,4 @@ See plan.md, "Plan: v86 in Rust only", the block "Status and remaining work". In
 
 ## Scheduled tasks
 
-Four scheduled tasks fire into this session at :01, :16, :31 and :46:
-- trig_017tAavWCSjWguqfGYEcLKNA
-- trig_01Vq6Vu31E1ugPS2oDeWg6jd
-- trig_01L61yzFrNVD3riunNuuN2PG
-- trig_01NC6tRFBdRZ75RDocHFtUBy
-
-Each one says to continue the port: finish the step in progress, otherwise take the next area, then test, commit and
-push. Their prompts now point to this file. Delete them when the port is done, or disable them to pause.
+None. The four overnight tasks were deleted on 2026-12-22, when the work stopped after E2.

@@ -61,7 +61,7 @@ body {
     color: #fff;
     line-height: 1.5;
     padding: 10px;
-    font-family: sans-serif;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 a {
     color: wheat;
@@ -109,67 +109,6 @@ h4 {
     padding: 1px 7px;
 }
 
-#oses a {
-    color: #fff;
-}
-#oses a span:nth-child(1) {
-    font-weight: bold;
-    color: wheat;
-}
-#oses .th {
-    font-weight: bold;
-}
-#oses a.tr:hover {
-    background-color: #311;
-}
-#oses a span:nth-child(2) {
-    text-align: right;
-}
-
-.table { display: table }
-.th { display: table-header-group }
-.tr { display: table-row }
-.tr > span { display: table-cell; padding: 2px 5px; white-space: nowrap }
-#oses span:nth-child(10) { white-space: normal }
-
-/* This is the best I managed to do with my little css experience.
-   If you can do better, please send a PR. */
-@media (max-width: 1250px) {
-    #oses span:nth-child(9), #oses span:nth-child(9) {
-        display: none;
-    }
-}
-@media (max-width: 1150px) {
-    #oses span:nth-child(8), #oses span:nth-child(7), #oses span:nth-child(8), #oses span:nth-child(7) {
-        display: none;
-    }
-}
-@media (max-width: 1050px) {
-    #oses span:nth-child(5), #oses span:nth-child(6), #oses span:nth-child(5), #oses span:nth-child(6) {
-        display: none;
-    }
-}
-@media (max-width: 850px) {
-    #oses span:nth-child(4), #oses span:nth-child(4) {
-        display: none;
-    }
-}
-@media (max-width: 750px) {
-    #oses .th span:nth-child(10) {
-        display: none;
-    }
-    #oses span:nth-child(1), #oses span:nth-child(2), #oses span:nth-child(3), #oses span:nth-child(3) div {
-        display: inline;
-    }
-    #oses span:nth-child(2), #oses span:nth-child(3) {
-        font-size: smaller;
-    }
-    #oses span:nth-child(10) {
-        display: block;
-        padding-bottom: 10px;
-    }
-}
-
 label {
     user-select: none;
     white-space: nowrap;
@@ -183,11 +122,7 @@ input[type=checkbox] {
 input[type=number] {
     width: 75px;
 }
-#filter label {
-    background-color: #444;
-    padding: 2px 4px;
-    border-radius: 4px;
-}
+
 
 #terminal {
     max-width: 1024px;
@@ -473,4 +408,241 @@ input[type=number] {
 .xterm-decoration-top {
     z-index: 2;
     position: relative;
+}
+
+/* --- the system chooser (index.html #boot_options) --- */
+:root {
+    --bg: #111;
+    --card: #1a1b1f;
+    --card-hover: #23242a;
+    --line: #2c2d34;
+    --text: #f2f2f2;
+    --muted: #a3a3ad;
+    --accent: #f5c56b;
+    --chip: #2a2b31;
+    --chip-on: #3d3220;
+}
+#boot_options {
+    max-width: 1280px;
+    margin: 0 auto;
+    padding: 0 6px 40px;
+}
+#site_header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 14px 24px;
+    padding: 18px 0 16px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 14px;
+}
+#site_header h1 {
+    margin: 0;
+    font-size: 34px;
+    line-height: 1.1;
+    letter-spacing: -0.5px;
+    color: var(--accent);
+}
+#site_header p {
+    margin: 4px 0 0;
+    color: var(--muted);
+}
+#site_header .search {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: 1 1 320px;
+    max-width: 480px;
+}
+#os_search {
+    flex: 1;
+    min-width: 0;
+    padding: 9px 14px;
+    font: inherit;
+    color: var(--text);
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    outline: none;
+}
+#os_search:focus {
+    border-color: var(--accent);
+}
+#os_count {
+    color: var(--muted);
+    white-space: nowrap;
+    font-size: 14px;
+}
+#filter_panel {
+    margin-bottom: 16px;
+}
+#filter_panel summary {
+    cursor: pointer;
+    color: var(--muted);
+    user-select: none;
+    width: max-content;
+    padding: 2px 0;
+}
+#filter_panel summary:hover {
+    color: var(--text);
+}
+#filter {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    gap: 14px 24px;
+    align-items: start;
+    padding: 12px 0 4px;
+}
+.filter_group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    align-content: flex-start;
+    gap: 6px;
+}
+.filter_name {
+    width: 100%;
+    color: var(--muted);
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}
+#filter label {
+    background-color: var(--chip);
+    border: 1px solid var(--line);
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 13px;
+    cursor: pointer;
+}
+#filter label:has(input:checked) {
+    background-color: var(--chip-on);
+    border-color: var(--accent);
+    color: var(--accent);
+}
+#filter label input {
+    display: none;
+}
+.filter_actions {
+    display: flex;
+    gap: 18px;
+    align-items: center;
+    font-size: 14px;
+}
+
+#oses {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+    gap: 12px;
+}
+#oses .th {
+    display: none;
+}
+#oses a.tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-content: flex-start;
+    gap: 6px;
+    padding: 13px 15px 14px;
+    color: var(--text);
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    transition: background-color 0.12s, border-color 0.12s, transform 0.12s;
+}
+#oses a.tr:hover, #oses a.tr:focus-visible {
+    background: var(--card-hover);
+    border-color: #4a4434;
+    transform: translateY(-1px);
+    outline: none;
+}
+#oses a.tr > span {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
+    font-size: 12px;
+    color: var(--muted);
+    background: var(--chip);
+    border-radius: 999px;
+    white-space: nowrap;
+    order: 3;
+}
+/* name, then the notes, then the tags */
+#oses a.tr > span:nth-child(1) {
+    order: 1;
+    width: 100%;
+    padding: 0;
+    background: none;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--accent);
+    white-space: normal;
+}
+#oses a.tr > span:nth-child(10) {
+    order: 2;
+    width: 100%;
+    padding: 0 0 4px;
+    background: none;
+    font-size: 13.5px;
+    color: #cfcfd6;
+    white-space: normal;
+    line-height: 1.4;
+}
+#oses a.tr > span:nth-child(3) .gui_icon, #oses a.tr > span:nth-child(3) .tui_icon {
+    height: 0.85em;
+    opacity: 0.8;
+}
+#oses a.tr > span:nth-child(7) {
+    display: none;
+}
+
+#setup {
+    margin: 40px 0 10px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line);
+    font-size: 20px;
+}
+#boot_options table input[type=text], #boot_options table input[type=number], #boot_options table select {
+    color: var(--text);
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 4px 8px;
+    font: inherit;
+}
+#start_emulation {
+    color: #1a1406;
+    background: var(--accent);
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+}
+#start_emulation:hover {
+    filter: brightness(1.08);
+}
+@media (max-width: 600px) {
+    #site_header h1 {
+        font-size: 28px;
+    }
+    #site_header .search {
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+    #os_search {
+        flex-basis: 100%;
+    }
+    #boot_options table, #boot_options tbody, #boot_options tr, #boot_options td {
+        display: block;
+        width: auto !important;
+    }
+    #boot_options td {
+        padding: 2px 0;
+    }
+    #boot_options input[type=file], #boot_options input[type=text] {
+        max-width: 100%;
+    }
+    #oses {
+        grid-template-columns: 1fr;
+    }
 }

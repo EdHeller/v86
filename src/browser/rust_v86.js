@@ -153,6 +153,12 @@ RustV86.prototype.init = async function()
             continue;
         }
         files[name] = await this.load(file, name, i, wanted.length + 1);
+        if(file.url && /\.zst$/.test(file.url))
+        {
+            // (decompressed by the front end, to this size: src/browser/starter.js)
+            if(!file.size) throw new Error(file.url + ": a compressed image needs its size");
+            files[name + "_zst_size"] = file.size;
+        }
     }
     // (a state saved by the JavaScript emulator, as the site's profiles have: src/frontend/src/js_state.rs)
     const initial_state = o.initial_state ? await this.load(o.initial_state, "initial_state", wanted.length, wanted.length + 1) : undefined;

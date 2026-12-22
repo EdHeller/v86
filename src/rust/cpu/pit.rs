@@ -41,6 +41,24 @@ static mut PIT: Pit = Pit {
 #[allow(static_mut_refs)]
 fn pit() -> &'static mut Pit { unsafe { &mut PIT } }
 
+/// When each counter was last read (not part of the state)
+static mut LAST_READ: [f64; 3] = [0.0; 3];
+
+/// The time for reading counter i: the clock, but at least 2.5 ticks after the counter's previous read. The host's
+/// clock is coarse (performance.now: 5 to 100 µs), so two reads close together would see the same count, where real
+/// hardware's has moved on: guests that time a short loop with two reads divide by the difference (386BSD's delay
+/// calibration: a divide error when it is 0)
+fn read_time(i: usize) -> f64 {
+    unsafe {
+        let now = js::microtick();
+        let t = now.max(LAST_READ[i] + 2.5 / OSCILLATOR_FREQ);
+        // (but never far ahead of the clock: a guest polling the counter in a loop moves it on by at most 1 ms)
+        let t = if t > now + 1.0 { now } else { t };
+        LAST_READ[i] = t;
+        t
+    }
+}
+
 #[no_mangle]
 pub fn get_pit_addr() -> u32 { &raw mut PIT as u32 }
 
@@ -127,7 +145,7 @@ impl Pit {
             if self.counter_mode[i] == 3 {
                 self.counter_next_low[i] ^= 1;
             }
-            let value = self.get_counter_value(i, js::microtick());
+            let value = self.get_counter_value(i, read_time(i));
             if next_low != 0 {
                 value & 0xFF
             }
@@ -176,7 +194,7 @@ impl Pit {
         if read_mode == 0 {
             // latch
             self.counter_latch[i] = 2;
-            let value = self.get_counter_value(i, js::microtick());
+            let value = self.get_counter_value(i, read_time(i));
             self.counter_latch_value[i] = if value != 0 { (value - 1) as u16 } else { 0 };
             return;
         }

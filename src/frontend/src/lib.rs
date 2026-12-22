@@ -229,6 +229,23 @@ impl Machine {
 
         let mut machine = Machine { core: shared, _imports: closures, serial: Vec::new(), display: screen::Display::new(), keys_down: Vec::new(), mouse_pending: false,
             typing: Default::default(), next_key: 0.0, key_counter: 0, sound: Default::default(), sound_present: false };
+        // files downloaded whole as .zst: decompressed to `<name>_zst_size` bytes (src/browser/starter.js: a .zst file's
+        // size is its decompressed size)
+        let mut config = config;
+        let names = ["fda", "fdb", "hda", "hdb", "cdrom", "bzimage", "initrd", "multiboot", "bios", "vga_bios"];
+        if names.iter().any(|name| get(&config, &format!("{}_zst_size", name)).as_f64().is_some()) {
+            let copy = Object::assign(&Object::new(), &config.clone().unchecked_into());
+            for name in names {
+                let Some(size) = get(&config, &format!("{}_zst_size", name)).as_f64() else { continue };
+                let packed = get(&config, name);
+                if !packed.is_instance_of::<Uint8Array>() {
+                    continue;
+                }
+                let data = machine.core.borrow().as_ref().unwrap().zstd_decompress(size as usize, &Uint8Array::from(packed).to_vec());
+                Reflect::set(&copy, &name.into(), &Uint8Array::from(&data[..]))?;
+            }
+            config = copy.into();
+        }
         // the IDE drives' images: bytes, or { url, size } fetched as they are read (src/frontend/src/ide.rs)
         let mut ide_images = Vec::new();
         for name in ["hda", "hdb", "cdrom"] {
@@ -247,7 +264,6 @@ impl Machine {
         let basefs = if basefs.is_object() { Some(basefs) } else { None };
         // the kernel and initrd from the base filesystem (bzimage_initrd_from_filesystem; src/browser/starter.js
         // get_bzimage_initrd_from_filesystem: vmlinuz/bzimage and initrd/initramfs in / or /boot, not old or fallback)
-        let mut config = config;
         if get(&config, "bzimage_initrd_from_filesystem").as_bool() == Some(true) {
             let baseurl = get(&get(&config, "filesystem"), "baseurl").as_string().unwrap_or_default();
             let baseurl = if baseurl.ends_with('/') { baseurl } else { baseurl + "/" };

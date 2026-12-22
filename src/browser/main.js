@@ -1955,11 +1955,29 @@ function onload()
                 conjunction.push(disjunction);
             }
         }
+        // (the search box: every word somewhere in the row: its name, notes, family, ...)
+        const search = $("os_search");
+        const words = search ? search.value.toLowerCase().split(/\s+/).filter(word => word) : [];
+        let shown = 0;
         for(const os of os_info)
         {
-            os.element.style.display = conjunction.every(disjunction => disjunction.some(filter => filter.condition(os))) ? "" : "none";
+            const text = os.element.textContent.toLowerCase();
+            const show = conjunction.every(disjunction => disjunction.some(filter => filter.condition(os))) &&
+                words.every(word => text.includes(word));
+            os.element.style.display = show ? "" : "none";
+            if(show) shown++;
+        }
+        if($("os_count"))
+        {
+            $("os_count").textContent = shown === os_info.length ? `${shown} systems` : `${shown} of ${os_info.length}`;
         }
     }
+
+    if($("os_search"))
+    {
+        $("os_search").oninput = update_filters;
+    }
+    update_filters();
 
     if($("reset_filters"))
     {
@@ -1969,6 +1987,7 @@ function onload()
             {
                 element.checked = false;
             }
+            if($("os_search")) $("os_search").value = "";
             update_filters();
         };
     }

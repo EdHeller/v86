@@ -48,6 +48,14 @@ impl Tree {
     fn u32s(&self, v: &JsValue, i: u32) -> Vec<u32> {
         self.b(v, i).map(|b| b.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()).unwrap_or_default()
     }
+    /// a list of numbers: a typed array's (as u32) or a plain list's
+    fn nums(&self, v: &JsValue, i: u32) -> Vec<u32> {
+        let x = self.at(v, i);
+        if Array::is_array(&x) {
+            return Array::from(&x).iter().map(|e| value_number(&e) as i64 as u32).collect();
+        }
+        self.u32s(v, i)
+    }
 }
 
 fn value_number(x: &JsValue) -> f64 {
@@ -392,12 +400,15 @@ fn restore_cpu(core: &Core, t: &Tree, s: &JsValue, sound: bool) -> Result<(), St
     if t.has(s, 45) && core.fs9p.borrow().is_none() {
         return Err("the state has a virtio-9p device and this machine has none (start it with filesystem)".into());
     }
-    if t.has(s, 56) || t.has(s, 57) {
-        return Err("a state of an older v86 (its IDE format)".into());
-    }
     let memory_size = core.read_u32(812);
-    if t.n(s, 0) as u32 != memory_size {
-        return Err(format!("the state's memory is {} MB, this machine's {} MB (memory_size)", t.n(s, 0) as u32 >> 20, memory_size >> 20));
+    let state_size = t.n(s, 0) as u32;
+    if state_size > memory_size {
+        return Err(format!("the state's memory is {} MB, this machine's {} MB (memory_size)", state_size >> 20, memory_size >> 20));
+    }
+    if state_size != memory_size {
+        // (a smaller one: the guest sees the state's size, as src/cpu.js set_state)
+        super::console_error(&format!("Note: Memory size mismatch. we={} state={}", memory_size, state_size));
+        core.put_i32(812, state_size as f64);
     }
     let seg = t.b(s, 1).ok_or("no segments in the state")?;
     if seg.len() == 16 {
@@ -456,13 +467,38 @@ fn restore_cpu(core: &Core, t: &Tree, s: &JsValue, sound: bool) -> Result<(), St
         core.put(core.addr("get_apic_addr", &[]), b);
     }
     else if t.has(s, 46) {
-        return Err("a state of an older v86 (its APIC format)".into());
+        // (an older v86's state: the APIC as a list of its fields; as src/cpu.js set_state_apic)
+        let a = t.at(s, 46);
+        let at = core.addr("get_apic_addr", &[]);
+        for (k, i) in [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (8, 6), (9, 7), (10, 8), (11, 9), (12, 10), (13, 11), (14, 12), (15, 13),
+            (40, 17), (41, 18), (42, 19), (43, 20), (44, 21)]
+        {
+            core.put_i32(at + 4 * k, t.n(&a, i));
+        }
+        // (irr and isr both from [15], tmr from [16]: as src/cpu.js)
+        for (k, i) in [(16, 15), (24, 15), (32, 16)] {
+            for (j, v) in t.nums(&a, i).iter().take(8).enumerate() {
+                core.put_i32(at + 4 * (k + j as u32), *v as f64);
+            }
+        }
+        let thermal = t.n(&a, 22);
+        core.put_i32(at + 4 * 45, if thermal != 0.0 { thermal } else { (1 << 16) as f64 });
     }
     if let Some(b) = t.b(s, 63) {
         core.put(core.addr("get_ioapic_addr", &[]), b);
     }
     else if t.has(s, 63) {
-        return Err("a state of an older v86 (its I/O APIC format)".into());
+        // (an older v86's state: the I/O APIC as a list; as src/cpu.js set_state_ioapic)
+        let a = t.at(s, 63);
+        let at = core.addr("get_ioapic_addr", &[]);
+        for (k, i) in [(0, 0), (24, 1)] {
+            for (j, v) in t.nums(&a, i).iter().take(24).enumerate() {
+                core.put_i32(at + 4 * (k + j as u32), *v as f64);
+            }
+        }
+        for (k, i) in [(48, 2), (49, 3), (50, 4), (51, 5)] {
+            core.put_i32(at + 4 * k, t.n(&a, i));
+        }
     }
 
     // RTC (src/rtc.js)
@@ -516,7 +552,24 @@ fn restore_cpu(core: &Core, t: &Tree, s: &JsValue, sound: bool) -> Result<(), St
     }
     restore_fdc(core, t, &t.at(s, 55));
     let ide = t.at(s, 85);
-    if !ide.is_undefined() && !ide.is_null() {
+    if t.has(s, 56) || t.has(s, 57) {
+        // (an older v86's state: only the primary channel, in today's channel format; state[56] when its master was
+        // the CD drive, state[57] a hard disk. As src/cpu.js: that drive becomes the primary master)
+        let cd = t.has(s, 56);
+        {
+            let mut drives = core.ide_drives.borrow_mut();
+            let found = (0..2).flat_map(|c| (0..2).map(move |d| (c, d))).find(|&(c, d)| drives[c][d].image.is_some() && drives[c][d].is_cd == cd);
+            if let Some((c, d)) = found {
+                if (c, d) != (0, 0) {
+                    let image = drives[c][d].image.take();
+                    drives[0][0].image = image;
+                    drives[0][0].is_cd = cd;
+                }
+            }
+        }
+        restore_ide_channel(core, t, 0, &t.at(s, if cd { 56 } else { 57 }));
+    }
+    else if !ide.is_undefined() && !ide.is_null() {
         for channel in 0..2 {
             restore_ide_channel(core, t, channel, &t.at(&ide, channel));
         }

@@ -13,57 +13,65 @@
 
 <div>
     <div id="boot_options">
-        <div id="filter">
-            Family:
-            <label><input id=filter_linux type=checkbox> Linux</label>
-            <label><input id=filter_bsd type=checkbox> BSD</label>
-            <label title="Microsoft Windows"><input id=filter_windows type=checkbox> Windows</label>
-            <label><input id=filter_unix type=checkbox> Unix-like</label>
-            <label><input id=filter_dos type=checkbox> DOS</label>
-            <label><input id=filter_custom type=checkbox> Custom</label>
-            <!--<label><input type=checkbox> Hobby OS</label>-->
-            UI:
-            <label title="Graphical desktop"><input id=filter_graphical type=checkbox> Graphical</label>
-            <label title="Text-based or serial console only"><input id=filter_text type=checkbox> Text</label>
-            Medium:
-            <label title="Boots from floppy disk"><input id=filter_floppy type=checkbox> Floppy</label>
-            <label title="Boots from CD-ROM"><input id=filter_cd type=checkbox> CD</label>
-            <label title="Boots from hard disk"><input id=filter_hd type=checkbox> HD</label>
-            Size:
-            <label title="Fits it bootsector"><input id=filter_bootsector type=checkbox> 512 B</label>
-            <label><input id=filter_lt5mb type=checkbox> &lt;5 MB</label>
-            <label><input id=filter_gt5mb type=checkbox> &gt;5 MB</label>
-            Status:
-            <label title="Most recent release is younger than 10 years"><input id=filter_modern type=checkbox> Modern</label>
-            <label title="No release in 10 years"><input id=filter_historic type=checkbox> Historic</label>
-            License:
-            <label><input id=filter_opensource type=checkbox> Open-Source</label>
-            <label><input id=filter_proprietary type=checkbox> Proprietary</label>
-            Arch:
-            <label><input id=filter_16bit type=checkbox> 16-bit</label>
-            <label><input id=filter_32bit type=checkbox> 32-bit</label>
-            <!--<label><input type=checkbox> Microkernel</label>-->
-            <!--<label title="Uses a saved memory dump to skip the boot process"><input type=checkbox> skip boot process</label>-->
-            <!--<label title="Supports networking (in v86)"><input type=checkbox> networking</label>
-            <label title="Supports audio output (in v86)"><input type=checkbox> audio</label>
-            <label title="Supports the serial console (in v86)"><input type=checkbox> serial</label>
-            <label title="Supports filesharing using virtio-9p (in v86)"><input type=checkbox> 9pfs</label>-->
-            Lang:
-            <label title="Written in assembly language"><input id=filter_asm type=checkbox> ASM</label>
-            <label title="Written in C"><input id=filter_c type=checkbox> C</label>
-            <label title="Written in C++"><input id=filter_cpp type=checkbox> C++</label>
-            <label title="Written in other languages"><input id=filter_other_lang type=checkbox> Other</label>
-            <!--<label><input type=checkbox> contains: games</label>
-            <label><input type=checkbox> contains: demos</label>
-            <label><input type=checkbox> contains: compilers</label>
-            <label><input type=checkbox> contains: web browsers</label>-->
-            <div style="text-align: right; float: right">
-                 <a id="reset_filters">Reset filters</a> / <a href="#setup">Skip to custom settings</a>
+        <header id="site_header">
+            <div class="brand">
+                <h1>v86</h1>
+                <p>x86 operating systems, running in your browser</p>
             </div>
-            <br style="clear: both">
+            <div class="search">
+                <input id="os_search" type="search" placeholder="Search operating systems" aria-label="Search operating systems" autocomplete="off">
+                <span id="os_count"></span>
+            </div>
+        </header>
+        <details id="filter_panel">
+            <summary>Filters</summary>
+        <div id="filter">
+            <div class="filter_group"><span class="filter_name">Family</span>
+                <label><input id=filter_linux type=checkbox> Linux</label>
+                <label><input id=filter_bsd type=checkbox> BSD</label>
+                <label title="Microsoft Windows"><input id=filter_windows type=checkbox> Windows</label>
+                <label><input id=filter_unix type=checkbox> Unix-like</label>
+                <label><input id=filter_dos type=checkbox> DOS</label>
+                <label><input id=filter_custom type=checkbox> Custom</label>
+            </div>
+            <div class="filter_group"><span class="filter_name">Interface</span>
+                <label title="Graphical desktop"><input id=filter_graphical type=checkbox> Graphical</label>
+                <label title="Text-based or serial console only"><input id=filter_text type=checkbox> Text</label>
+            </div>
+            <div class="filter_group"><span class="filter_name">Boots from</span>
+                <label title="Boots from floppy disk"><input id=filter_floppy type=checkbox> Floppy</label>
+                <label title="Boots from CD-ROM"><input id=filter_cd type=checkbox> CD</label>
+                <label title="Boots from hard disk"><input id=filter_hd type=checkbox> Hard disk</label>
+            </div>
+            <div class="filter_group"><span class="filter_name">Size</span>
+                <label title="Fits in a boot sector"><input id=filter_bootsector type=checkbox> 512 B</label>
+                <label><input id=filter_lt5mb type=checkbox> &lt;5 MB</label>
+                <label><input id=filter_gt5mb type=checkbox> &gt;5 MB</label>
+            </div>
+            <div class="filter_group"><span class="filter_name">Status</span>
+                <label title="Most recent release is younger than 10 years"><input id=filter_modern type=checkbox> Modern</label>
+                <label title="No release in 10 years"><input id=filter_historic type=checkbox> Historic</label>
+            </div>
+            <div class="filter_group"><span class="filter_name">License</span>
+                <label><input id=filter_opensource type=checkbox> Open source</label>
+                <label><input id=filter_proprietary type=checkbox> Proprietary</label>
+            </div>
+            <div class="filter_group"><span class="filter_name">Arch</span>
+                <label><input id=filter_16bit type=checkbox> 16-bit</label>
+                <label><input id=filter_32bit type=checkbox> 32-bit</label>
+            </div>
+            <div class="filter_group"><span class="filter_name">Language</span>
+                <label title="Written in assembly language"><input id=filter_asm type=checkbox> ASM</label>
+                <label title="Written in C"><input id=filter_c type=checkbox> C</label>
+                <label title="Written in C++"><input id=filter_cpp type=checkbox> C++</label>
+                <label title="Written in other languages"><input id=filter_other_lang type=checkbox> Other</label>
+            </div>
+            <div class="filter_actions"><a id="reset_filters">Reset filters</a><a href="#setup">Boot your own image</a></div>
         </div>
-        <hr>
+        </details>
 
+        <!-- (only the systems that boot here: tools/port/os_check.mjs; left out: 9legacy (crashes switching to real
+             mode, plan.md), Icaros (stops after an ACPI error); their profiles still start with ?profile=) -->
         <div class="table" id="oses">
             <div class="th">
                 <div class="tr">
@@ -100,10 +108,8 @@
 <a class="tr" href="?profile=beos" id="start_beos"><span>BeOS 5</span> <span>34+ MB</span> <span><div class=gui_icon></div></span> <span>BeOS</span> <span>32-bit</span> <span>Historic</span> <span>Proprietary</span> <span>C++</span> <span>HD</span> <span>With Opera 3.62, NetPositive</span></a>
 <a class="tr" href="?profile=haiku" id="start_haiku"><span>Haiku</span> <span>41+ MB</span> <span><div class=gui_icon></div></span> <span>BeOS</span> <span>32-bit</span> <span>Modern</span> <span>Open-source</span> <span>C++</span> <span>HD</span> <span>Networking (WebPositive), OCaml, 2048, NetHack</span></a>
 <a class="tr" href="?profile=aros-broadway" id="start_aros-broadway"><span>AROS Broadway</span> <span>25+ MB</span> <span><div class=gui_icon></div></span> <span>AmigaOS</span> <span>32-bit</span> <span>Modern</span> <span>Open-source</span> <span>C</span> <span>CD</span> <span>AmigaOS-like graphical OS</span></a>
-<a class="tr" href="?profile=icaros" id="start_icaros"><span>Icaros Desktop</span> <span>60+ MB</span> <span><div class=gui_icon></div></span> <span>AmigaOS</span> <span>32-bit</span> <span>Modern</span> <span>Open-source</span> <span>C</span> <span>CD</span> <span>AmigaOS-like graphical OS</span></a>
 <a class="tr" href="?profile=tinyaros" id="start_tinyaros"><span>Tiny Aros</span> <span>17+ MB</span> <span><div class=gui_icon></div></span> <span>AmigaOS</span> <span>32-bit</span> <span>Modern</span> <span>Open-source</span> <span>C</span> <span>CD</span> <span>AmigaOS-like graphical OS</span></a>
 <a class="tr" href="?profile=9front" id="start_9front"><span>9front</span> <span>5.2+ MB</span> <span><div class=gui_icon></div></span> <span>Plan 9</span> <span>32-bit</span> <span>Modern</span> <span>Open-source</span> <span>C</span> <span>HD</span> <span>An actively maintained fork of Plan 9</span></a>
-<a class="tr" href="?profile=9legacy" id="start_9legacy"><span>9legacy</span> <span>13 MB</span> <span><div class=gui_icon></div></span> <span>Plan 9</span> <span>32-bit</span> <span>Historic</span> <span>Open-source</span> <span>C</span> <span>HD</span> <span>A set of patches based on the latest release of Plan 9</span></a>
 <a class="tr" href="?profile=reactos" id="start_reactos"><span>ReactOS</span> <span>17+ MB</span> <span><div class=gui_icon></div></span> <span>Windows-like</span> <span>32-bit</span> <span>Modern</span> <span>Open-source</span> <span>C++</span> <span>HD</span> <span>QtWeb, LBreakout2, OpenTTD, Bochs, TCC</span></a>
 <a class="tr" href="?profile=windows1" id="start_windows1"><span>Windows 1.01</span> <span>0.7 MB</span> <span><div class=gui_icon></div></span> <span>Windows</span> <span>16-bit</span> <span>Historic</span> <span>Proprietary</span> <span>ASM, C</span> <span>Floppy</span> <span>The first release version of Windows</span></a>
 <a class="tr" href="?profile=windows2" id="start_windows2"><span>Windows 2.03</span> <span>1.8 MB</span> <span><div class=gui_icon></div></span> <span>Windows</span> <span>16-bit</span> <span>Historic</span> <span>Proprietary</span> <span>ASM, C</span> <span>HD</span> <span>Reversi, Paint</span></a>
@@ -173,8 +179,7 @@
 <a class="tr" href="?profile=chokanji4" id="start_chokanji4"><span>Chokanji 4</span> <span>13+ MB</span> <span><div class=gui_icon></div></span> <span>Custom</span> <span>32-bit</span> <span>Historic</span> <span>Proprietary</span> <span>C</span> <span>HD</span> <span>A Japanese OS based on the TRON project</span></a>
         </div>
 
-        <hr>
-        <h4 id="setup">Setup</h4>
+        <h2 id="setup">Boot your own image</h2>
         <table>
             <tr>
                 <td width="350"><label for="cdrom_image">CD image</label></td>
