@@ -164,7 +164,8 @@ RustV86.prototype.init = async function()
     const initial_state = o.initial_state ? await this.load(o.initial_state, "initial_state", wanted.length, wanted.length + 1) : undefined;
     // (x86_64 runs on the 64-bit core: v86*.wasm -> v64*.wasm beside it, as src/browser/starter.js)
     let wasm_path = o.wasm_path || "build/v86.wasm";
-    if(o.cpu_type === "x86_64") wasm_path = wasm_path.replace(/(^|\/)v86((?:-[\w-]+)?\.wasm)$/, "$1v64$2");
+    // (the built page adds a version query: build/v86.wasm?<hash>)
+    if(o.cpu_type === "x86_64") wasm_path = wasm_path.replace(/(^|\/)v86((?:-[\w-]+)?\.wasm)(\?.*)?$/, "$1v64$2$3");
     const core = await this.load({ url: wasm_path }, "wasm", wanted.length, wanted.length + 1);
 
     const net = o.net_device || {};
