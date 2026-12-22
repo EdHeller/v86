@@ -222,6 +222,8 @@ unsafe fn round() -> f64 {
             continue;
         }
         switch_to(core);
+        // (each core counts its own instructions: RDTSC's clock skip starts over)
+        super::cpu::tsc_clock_fresh = false;
         if *in_hlt {
             handle_irqs();
             if *in_hlt {

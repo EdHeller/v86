@@ -377,6 +377,12 @@ pub static mut tsc_last_value: u64 = 0;
 pub static mut tsc_resolution: u64 = u64::MAX;
 // how many times rdtsc was called and had to return the same value (due to browser's performance.now resolution)
 pub static mut tsc_number_of_same_readings: u64 = 0;
+/// The instruction counter at the last RDTSC that read the clock: one within TSC_CLOCK_SKIP instructions of it
+/// takes the clock as unchanged (the browser's clock moves in steps of 5-100 µs, and a guest can read the TSC a
+/// million times a second: TempleOS), and the main loop's clock read starts over (TSC_CLOCK_FRESH)
+pub static mut tsc_clock_read_at: u32 = 0;
+pub static mut tsc_clock_fresh: bool = false;
+const TSC_CLOCK_SKIP: u32 = 1000;
 // how often rdtsc was previously called without its value changing, used for interpolating quick
 // consecutive calls between rdtsc (when it's called faster than the browser's performance.now
 // changes)
@@ -3908,6 +3914,7 @@ pub unsafe fn main_loop() -> f64 {
     }
 
     let start = js::microtick();
+    tsc_clock_fresh = false;
 
     if *in_hlt {
         if *flags & FLAG_INTERRUPT != 0 {
@@ -3929,6 +3936,7 @@ pub unsafe fn main_loop() -> f64 {
 
         let now = js::microtick();
         STAT_LOOP_CLOCK_READS = STAT_LOOP_CLOCK_READS.wrapping_add(1);
+        tsc_clock_fresh = false;
         let t = super::pit::run_hardware_timers(*acpi_enabled, now);
         handle_irqs();
         if *in_hlt {
@@ -4963,6 +4971,7 @@ pub unsafe fn decr_ecx_asize(is_asize_32: bool) -> i32 {
 #[no_mangle]
 pub unsafe fn set_tsc(low: u32, high: u32) {
     let new_value = low as u64 | (high as u64) << 32;
+    tsc_clock_fresh = false;
     let current_value = read_tsc();
     tsc_offset = current_value - new_value;
 }
@@ -4974,11 +4983,18 @@ pub static mut STAT_LOOP_CLOCK_READS: u32 = 0;
 #[no_mangle]
 pub unsafe fn read_tsc() -> u64 {
     STAT_TSC_READS = STAT_TSC_READS.wrapping_add(1);
-    let value = (js::microtick() * TSC_RATE) as u64 - tsc_offset;
-
     if !TSC_ENABLE_IMPRECISE_BROWSER_WORKAROUND {
-        return value;
+        return (js::microtick() * TSC_RATE) as u64 - tsc_offset;
     }
+    // (a read soon after one that read the clock: the clock as it was then, extrapolated below)
+    let value = if tsc_clock_fresh && (*instruction_counter).wrapping_sub(tsc_clock_read_at) < TSC_CLOCK_SKIP {
+        tsc_last_value
+    }
+    else {
+        tsc_clock_fresh = true;
+        tsc_clock_read_at = *instruction_counter;
+        (js::microtick() * TSC_RATE) as u64 - tsc_offset
+    };
 
     if value == tsc_last_value {
         // If the browser returns the same value as last time, extrapolate based on the number of
