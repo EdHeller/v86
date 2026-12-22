@@ -31,17 +31,26 @@ const CASES = {
     "archhurd": {},
     // x86_64 (cpu_type) on the Rust front end: the 64-bit core (images/TempleOS.ISO, not on i.copy.sh)
     "templeos": { colours: 8 },
+    // over a slow network (every image 1.5 s late): the guest's clock stops while it waits for a remote disk, else
+    // Fiwix's driver times out ("timeout on hard disk", no root filesystem)
+    "fiwix": { text: "(root):~#", delay_ms: 1500 },
 };
 const ids = process.env.ONLY ? process.env.ONLY.split(",") : Object.keys(CASES);
 
-fs.rmSync(OUT + "/" + ENGINE, { recursive: true, force: true });
-const run = spawnSync(process.execPath, [ROOT + "tools/port/os_check.mjs", ...ids], {
-    env: { ...process.env, OUT, SECS: process.env.SECS || "210", JOBS: process.env.JOBS || "4" },
-    stdio: ["ignore", "inherit", "inherit"],
-});
-if(run.status !== 0) console.log("os_check exited with", run.status);
-
-const results = JSON.parse(fs.readFileSync(OUT + "/" + ENGINE + "/results.json", "utf8"));
+// (the profiles with a network delay in a run of their own: the delay is the image server's)
+const results = {};
+for(const delay of new Set(ids.map(id => (CASES[id] || {}).delay_ms || 0)))
+{
+    const group = ids.filter(id => ((CASES[id] || {}).delay_ms || 0) === delay);
+    const out = OUT + (delay ? "-delay" : "");
+    fs.rmSync(out + "/" + ENGINE, { recursive: true, force: true });
+    const run = spawnSync(process.execPath, [ROOT + "tools/port/os_check.mjs", ...group], {
+        env: { ...process.env, OUT: out, DELAY_MS: String(delay), SECS: process.env.SECS || "210", JOBS: process.env.JOBS || "4" },
+        stdio: ["ignore", "inherit", "inherit"],
+    });
+    if(run.status !== 0) console.log("os_check exited with", run.status);
+    Object.assign(results, JSON.parse(fs.readFileSync(out + "/" + ENGINE + "/results.json", "utf8")));
+}
 let failed = 0;
 for(const id of ids)
 {

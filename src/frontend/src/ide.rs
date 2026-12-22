@@ -16,6 +16,8 @@ use wasm_bindgen_futures::JsFuture;
 pub(crate) const BLOCK_SIZE: u64 = 256;
 /// How many times a range request is tried
 const FETCH_TRIES: u32 = 3;
+/// A split image read in order: how many of its next parts are fetched ahead (at once, as the guest reads them)
+const READ_AHEAD: u64 = 4;
 
 /// src/ide.js: where the bus master registers start (BAR4)
 const BUS_MASTER_BASE: i32 = 0xB400;
@@ -61,6 +63,10 @@ pub(crate) struct Remote {
     pub written: HashSet<u64>,
     /// files of its parts instead of range requests
     pub parts: Option<Parts>,
+    /// the parts being fetched (by where they start: a read that needs one waits for it), and the part after the last
+    /// one a read needed (a read starting there reads in order: the next parts are fetched ahead)
+    pub in_flight: HashMap<u64, Promise>,
+    pub next_part: u64,
 }
 
 /// A split image's files: basename + "start-end" + extension (src/buffer.js AsyncXHRPartfileBuffer)
@@ -219,7 +225,7 @@ async fn fetch_span(shared: &Shared, url: &str, parts: Option<&Parts>, size: u64
 /// A remote image (config { url, size, use_parts, fixed_chunk_size }) with its first blocks (the MBR, for the
 /// geometry) fetched
 pub(crate) async fn remote_image(shared: &Shared, url: String, size: u64, parts: Option<Parts>) -> Result<Image, JsValue> {
-    let mut remote = Remote { url, size, blocks: HashMap::new(), written: HashSet::new(), parts };
+    let mut remote = Remote { url, size, blocks: HashMap::new(), written: HashSet::new(), parts, in_flight: HashMap::new(), next_part: u64::MAX };
     let end = size.min(2 * BLOCK_SIZE);
     if end > 0 {
         let fetched = fetch_span(shared, &remote.url, remote.parts.as_ref(), size, 0, end).await;
@@ -278,18 +284,41 @@ pub(crate) fn read(shared: &Shared, channel: i32, drive: i32, id: i32, start: f6
             },
         }
     };
+    // (the guest's clock stops after this slice until the bytes are there: as a disk, it answers at once)
+    if let Some(core) = shared.borrow().as_ref() {
+        core.disk_waits.set(core.disk_waits.get() + 1);
+    }
+    let (url, parts, size, first, fetch_end, start, end) = missing;
+    // a split image of fixed parts: the parts it needs, each fetched once (and the next ones ahead when it reads on)
+    let waits = match parts.as_ref().and_then(|p| p.chunk) {
+        Some(chunk) => Some(part_fetches(shared, channel, drive, chunk, first * BLOCK_SIZE, fetch_end)),
+        None => None,
+    };
     let shared = shared.clone();
     wasm_bindgen_futures::spawn_local(async move {
-        let (url, parts, size, first, fetch_end, start, end) = missing;
         let mut bytes = Err(JsValue::NULL);
-        for _ in 0..FETCH_TRIES {
-            bytes = fetch_span(&shared, &url, parts.as_ref(), size, first * BLOCK_SIZE, fetch_end).await;
-            if bytes.is_ok() {
-                break;
-            }
+        match waits {
+            Some(waits) => {
+                for wait in waits {
+                    let _ = JsFuture::from(wait).await;
+                }
+                bytes = Ok((0, Vec::new()));
+            },
+            None => {
+                for _ in 0..FETCH_TRIES {
+                    bytes = fetch_span(&shared, &url, parts.as_ref(), size, first * BLOCK_SIZE, fetch_end).await;
+                    if bytes.is_ok() {
+                        break;
+                    }
+                }
+            },
         }
         let guard = shared.borrow();
-        let Some(core) = guard.as_ref() else { return };
+        let Some(core) = guard.as_ref() else { crate::thaw_clock(); return };
+        core.disk_waits.set(core.disk_waits.get().saturating_sub(1));
+        if core.disk_waits.get() == 0 {
+            crate::thaw_clock();
+        }
         let data = {
             let mut drives = core.ide_drives.borrow_mut();
             // (the drive's image may have changed meanwhile: ejected, or another state restored)
@@ -298,7 +327,8 @@ pub(crate) fn read(shared: &Shared, channel: i32, drive: i32, id: i32, start: f6
                 return;
             }
             match &bytes {
-                Ok((at, bytes)) => remote.insert(at / BLOCK_SIZE, bytes),
+                Ok((at, bytes)) if !bytes.is_empty() => remote.insert(at / BLOCK_SIZE, bytes),
+                Ok(_) => {},
                 Err(e) => console_error(&format!("v86 front end: reading {} failed: {:?}", url, e)),
             }
             // (after a failed fetch: zeros for what is missing)
@@ -315,6 +345,62 @@ pub(crate) fn read(shared: &Shared, channel: i32, drive: i32, id: i32, start: f6
         };
         core.ide_serve(channel, drive, id, &data);
     });
+}
+
+/// The fetches of the parts holding `[start, end)` of a drive's split image (parts of `chunk` bytes): each part fetched
+/// once (a read that needs a part being fetched waits for that fetch), its bytes put in the image when it is there.
+/// A read that starts at the part after the last read's also fetches the READ_AHEAD parts after its own.
+fn part_fetches(shared: &Shared, channel: usize, drive: usize, chunk: u64, start: u64, end: u64) -> Vec<Promise> {
+    let guard = shared.borrow();
+    let Some(core) = guard.as_ref() else { return Vec::new() };
+    let mut drives = core.ide_drives.borrow_mut();
+    let Some(Image::Remote(remote)) = drives[channel][drive].image.as_mut() else { return Vec::new() };
+    let (first, last) = (start / chunk * chunk, (end - 1) / chunk * chunk);
+    let ahead = if first == remote.next_part || first == remote.next_part - chunk { READ_AHEAD } else { 0 };
+    remote.next_part = last + chunk;
+    let (url, parts, size) = (remote.url.clone(), remote.parts.clone(), remote.size);
+    let mut waits = Vec::new();
+    let mut part = first;
+    while part <= last + ahead * chunk && part < remote.size {
+        let block = part / BLOCK_SIZE;
+        let here = (block..(part + chunk).min(remote.size).div_ceil(BLOCK_SIZE)).all(|b| remote.blocks.contains_key(&b));
+        if !here {
+            let fetch = remote.in_flight.entry(part).or_insert_with(|| part_fetch(shared, channel, drive, &url, &parts, size, part, chunk)).clone();
+            if part <= last {
+                waits.push(fetch);
+            }
+        }
+        part += chunk;
+    }
+    waits
+}
+
+/// A part of a split image fetched (tried FETCH_TRIES times) and put in the drive's image (if it still has it)
+#[allow(clippy::too_many_arguments)]
+fn part_fetch(shared: &Shared, channel: usize, drive: usize, url: &str, parts: &Option<Parts>, size: u64, part: u64, chunk: u64) -> Promise {
+    let (shared, url, parts) = (shared.clone(), url.to_string(), parts.clone());
+    wasm_bindgen_futures::future_to_promise(async move {
+        let mut bytes = Err(JsValue::NULL);
+        for _ in 0..FETCH_TRIES {
+            bytes = fetch_span(&shared, &url, parts.as_ref(), size, part, (part + chunk).min(size)).await;
+            if bytes.is_ok() {
+                break;
+            }
+        }
+        let guard = shared.borrow();
+        let Some(core) = guard.as_ref() else { return Ok(JsValue::UNDEFINED) };
+        let mut drives = core.ide_drives.borrow_mut();
+        let Some(Image::Remote(remote)) = drives[channel][drive].image.as_mut() else { return Ok(JsValue::UNDEFINED) };
+        if remote.url != url {
+            return Ok(JsValue::UNDEFINED);
+        }
+        remote.in_flight.remove(&part);
+        match &bytes {
+            Ok((at, bytes)) => remote.insert(at / BLOCK_SIZE, bytes),
+            Err(e) => console_error(&format!("v86 front end: reading {} failed: {:?}", url, e)),
+        }
+        Ok(JsValue::UNDEFINED)
+    })
 }
 
 impl Core {

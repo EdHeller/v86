@@ -97,7 +97,8 @@ tools/port/os_server.mjs, which caches i.copy.sh's images in images/upstream/), 
 page's list cut to the systems that boot, the page redesigned. Then 9legacy and OpenBSD from scratch fixed (core:
 16-bit IP wrap, double/triple faults, CR3's low bits, the MP table hidden without ACPI; plan.md), and Icaros (ACPI on). Then: regression tests (core asm tests, tests/frontend/os_boot.mjs), Android input, x86_64 on the
 Rust front end (TempleOS), a WebGPU screen (?webgpu=1, src/frontend/src/gpu.rs), unchanged frames skipped. Only the
-Rust engine is looked at now (the user's instruction). Open: the .zst/4 GB image fixes still to apply on the v86api branch.
+Rust engine is looked at now (the user's instruction). All 93 listed systems boot on it (2026-12-22); remote disks: the guest's
+clock stops while it waits for one, split images read ahead. Open: the .zst/4 GB image fixes still to apply on the v86api branch.
 `tests/frontend/arch_state.mjs` needs `images/arch-dl/arch_state-v3.bin.zst` (from https://i.copy.sh/, not in git);
 without it the test is skipped.
 

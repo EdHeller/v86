@@ -69,6 +69,8 @@ struct Core {
     fs9p: RefCell<Option<fs9p::Fs>>,
     /// the JIT's modules compiling now (a state is saved and restored without any: src/frontend/src/state.rs)
     jit_in_flight: std::cell::Cell<u32>,
+    /// the remote disk reads in flight (the guest's clock stops while there are any: freeze_clock)
+    disk_waits: std::cell::Cell<u32>,
     /// build/v86.wasm's hash (a state is for the core it was saved from)
     core_hash: u64,
 }
@@ -121,6 +123,10 @@ pub(crate) fn truthy(v: &JsValue) -> bool { v.as_f64().map_or(v.as_bool() == Som
 thread_local! {
     /// What the machine's clock is ahead of the host's (a restored state's clock continues from its saved time)
     static CLOCK_OFFSET: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+    /// While the guest waits for a remote disk: the machine's clock then, and the host's (freeze_clock)
+    static FROZEN: std::cell::Cell<Option<(f64, f64)>> = const { std::cell::Cell::new(None) };
+    /// The clock ran on after DISK_WAIT_MAX_MS, until the reads in flight are done (not stopped again meanwhile)
+    static GAVE_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// performance.now and performance (None: no performance, Date.now then)
     static NOW: std::cell::RefCell<Option<Option<(Function, JsValue)>>> = const { std::cell::RefCell::new(None) };
 }
@@ -128,9 +134,20 @@ thread_local! {
 /// How long run_slice runs the core at most (in 1 ms slices)
 const SLICE_MS: f64 = 4.0;
 
+/// How long the guest's clock stays stopped for one wait on a remote disk at most (a fetch that hangs)
+const DISK_WAIT_MAX_MS: f64 = 5000.0;
+
 /// The machine's clock in milliseconds: performance.now(), or Date.now() where there is no performance (and the
-/// offset of a restore)
+/// offset of a restore); stopped while the guest waits for a remote disk
 pub(crate) fn microtick() -> f64 {
+    if let Some((frozen, _)) = FROZEN.with(|f| f.get()) {
+        return frozen;
+    }
+    host_now() + CLOCK_OFFSET.with(|o| o.get())
+}
+
+/// The host's clock
+fn host_now() -> f64 {
     // (performance.now, looked up once: the core asks for the clock many times a slice)
     let host = NOW.with(|now| {
         let mut now = now.borrow_mut();
@@ -143,11 +160,42 @@ pub(crate) fn microtick() -> f64 {
             None => js_sys::Date::now(),
         }
     });
-    host + CLOCK_OFFSET.with(|o| o.get())
+    host
+}
+
+/// The machine's clock stops (the guest waits for a remote disk: a disk answers in milliseconds, a download can take
+/// a second, and drivers time out: Fiwix's "timeout on hard disk"). Only between the core's slices: a slice runs
+/// until its time is up.
+fn freeze_clock() {
+    if FROZEN.with(|f| f.get()).is_none() && !GAVE_UP.with(|g| g.get()) {
+        let now = (microtick(), host_now());
+        FROZEN.with(|f| f.set(Some(now)));
+    }
+}
+
+/// The machine's clock goes on from where it stopped (the reads in flight are done)
+pub(crate) fn thaw_clock() {
+    GAVE_UP.with(|g| g.set(false));
+    if let Some((frozen, _)) = FROZEN.with(|f| f.take()) {
+        set_clock(frozen);
+    }
+}
+
+/// Whether the machine's clock is stopped (and the core is not run), for at most DISK_WAIT_MAX_MS
+fn clock_frozen() -> bool {
+    match FROZEN.with(|f| f.get()) {
+        Some((_, since)) if host_now() - since > DISK_WAIT_MAX_MS => {
+            thaw_clock();
+            GAVE_UP.with(|g| g.set(true));
+            false
+        },
+        frozen => frozen.is_some(),
+    }
 }
 
 /// The clock at `now` from here on
 pub(crate) fn set_clock(now: f64) {
+    FROZEN.with(|f| f.set(None));
     let offset = now - microtick();
     CLOCK_OFFSET.with(|o| o.set(o.get() + offset));
 }
@@ -226,7 +274,7 @@ impl Machine {
             ide_drives: RefCell::new(Default::default()),
             network: RefCell::new(Default::default()),
             virtio: Default::default(), console_output: Default::default(), virtio_input: Default::default(), virtio_balloon: Default::default(), snd: Default::default(), has_snd: Default::default(), fs9p: Default::default(),
-            jit_in_flight: Default::default(), core_hash: state::hash(&core_bytes.to_vec()) });
+            jit_in_flight: Default::default(), disk_waits: Default::default(), core_hash: state::hash(&core_bytes.to_vec()) });
 
         let mut machine = Machine { core: shared, _imports: closures, serial: Vec::new(), display: screen::Display::new(), keys_down: Vec::new(), mouse_pending: false,
             typing: Default::default(), next_key: 0.0, key_counter: 0, sound: Default::default(), sound_present: false };
@@ -292,10 +340,16 @@ impl Machine {
         // the core's slices are 1 ms (TIME_PER_FRAME): several in a row while it wants to run on, up to
         // SLICE_MS, so the page's task and its message to itself come once per batch, not once a millisecond
         let start = microtick();
-        let mut t;
-        loop {
+        let mut t = 1.0;
+        // (not while the guest waits for a remote disk: its clock stopped, back in a millisecond to look again)
+        while !clock_frozen() {
             t = self.call("main_loop", &[]).as_f64().unwrap_or(0.0);
             self.drain_events();
+            if self.core.borrow().as_ref().is_some_and(|core| core.disk_waits.get() > 0) {
+                freeze_clock();
+                t = t.max(1.0);
+                break;
+            }
             if t > 0.0 || microtick() - start >= SLICE_MS || !self.input_idle() {
                 break;
             }
