@@ -127,6 +127,9 @@ thread_local! {
     static FROZEN: std::cell::Cell<Option<(f64, f64)>> = const { std::cell::Cell::new(None) };
     /// The clock ran on after DISK_WAIT_MAX_MS, until the reads in flight are done (not stopped again meanwhile)
     static GAVE_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The clock for the core's import, in JavaScript: { p: performance, o: CLOCK_OFFSET, f: the frozen clock or
+    /// undefined } (clock_import)
+    static CLOCK_STATE: std::cell::RefCell<Option<Object>> = const { std::cell::RefCell::new(None) };
     /// performance.now and performance (None: no performance, Date.now then)
     static NOW: std::cell::RefCell<Option<Option<(Function, JsValue)>>> = const { std::cell::RefCell::new(None) };
 }
@@ -163,6 +166,40 @@ fn host_now() -> f64 {
     host
 }
 
+/// The state clock_import reads (made once)
+fn clock_state() -> Object {
+    CLOCK_STATE.with(|state| {
+        state.borrow_mut().get_or_insert_with(|| {
+            let o = Object::new();
+            let performance = get(&js_sys::global(), "performance");
+            let p = if get(&performance, "now").is_function() { performance } else {
+                let shim = Object::new();
+                let _ = Reflect::set(&shim, &"now".into(), &get(&get(&js_sys::global(), "Date"), "now"));
+                shim.into()
+            };
+            let _ = Reflect::set(&o, &"p".into(), &p);
+            let _ = Reflect::set(&o, &"o".into(), &num(0.0));
+            o
+        }).clone()
+    })
+}
+
+/// CLOCK_OFFSET and FROZEN to clock_import's state (when they change)
+fn sync_clock_state() {
+    let state = clock_state();
+    let _ = Reflect::set(&state, &"o".into(), &num(CLOCK_OFFSET.with(|o| o.get())));
+    let frozen = FROZEN.with(|f| f.get()).map_or(JsValue::UNDEFINED, |(frozen, _)| num(frozen));
+    let _ = Reflect::set(&state, &"f".into(), &frozen);
+}
+
+/// microtick for the core, as a plain JavaScript function: the core reads the clock after every batch of
+/// instructions and at every RDTSC, and a call through wasm-bindgen's closure (into this module and out to
+/// performance.now) cost several times performance.now itself (TempleOS: ~15 % of the page's time)
+fn clock_import() -> JsValue {
+    let make = Function::new_with_args("s", "const p = s.p; return function microtick() { const f = s.f; return f === undefined ? p.now() + s.o : f; };");
+    make.call1(&JsValue::NULL, &clock_state()).unwrap()
+}
+
 /// The machine's clock stops (the guest waits for a remote disk: a disk answers in milliseconds, a download can take
 /// a second, and drivers time out: Fiwix's "timeout on hard disk"). Only between the core's slices: a slice runs
 /// until its time is up.
@@ -170,6 +207,7 @@ fn freeze_clock() {
     if FROZEN.with(|f| f.get()).is_none() && !GAVE_UP.with(|g| g.get()) {
         let now = (microtick(), host_now());
         FROZEN.with(|f| f.set(Some(now)));
+        sync_clock_state();
     }
 }
 
@@ -198,6 +236,7 @@ pub(crate) fn set_clock(now: f64) {
     FROZEN.with(|f| f.set(None));
     let offset = now - microtick();
     CLOCK_OFFSET.with(|o| o.set(o.get() + offset));
+    sync_clock_state();
 }
 
 fn console_error(text: &str) {
@@ -726,7 +765,7 @@ fn imports(shared: &Shared) -> (Object, Vec<JsValue>) {
         keep.push(f);
     };
 
-    add("microtick", Closure::<dyn Fn() -> f64>::new(microtick).into_js_value());
+    add("microtick", clock_import());
     add("get_rand_int", Closure::<dyn Fn() -> i32>::new(|| (js_sys::Math::random() * 4294967296.0) as u32 as i32).into_js_value());
     add("stop_idling", Closure::<dyn Fn()>::new(|| {}).into_js_value());
     add("cpu_event_halt", Closure::<dyn Fn()>::new(|| {}).into_js_value());
