@@ -9,6 +9,8 @@
 // Saved states of the JavaScript emulator (initial_state, restore_state) are restored too, for the devices
 // src/frontend/src/js_state.rs knows (not yet: virtio devices, 9p, USB, HD audio, TPM).
 
+import { SerialAdapterXtermJS } from "./serial.js";
+
 /** @const */
 const FRONT_END = "build/frontend/v86_front.js";
 const TYPING_TARGETS = ["INPUT", "TEXTAREA", "SELECT"];
@@ -574,4 +576,21 @@ RustV86.prototype.set_cdrom = async function(file)
     if(!bytes) throw new Error("cdrom: no image");
     await this.machine["set_cdrom"](bytes);
 };
-RustV86.prototype.set_serial_container_xtermjs = function() {};
+/**
+ * The serial console in xterm.js (src/browser/serial.js SerialAdapterXtermJS, as the JavaScript emulator's): its
+ * bus is this emulator's events (serial0-output-byte) and serial0-input to COM1
+ * @param {HTMLElement} element
+ * @param {Function=} xterm_lib
+ */
+RustV86.prototype.set_serial_container_xtermjs = function(element, xterm_lib = window["Terminal"])
+{
+    if(this.serial_adapter && this.serial_adapter.destroy) this.serial_adapter.destroy();
+    const bus = {
+        register: (name, f, that) => this.add_listener(name, that ? f.bind(that) : f),
+        send: (name, value) => {
+            if(name === "serial0-input" && this.machine) this.machine["serial_send"](new Uint8Array([value]));
+        },
+    };
+    this.serial_adapter = new SerialAdapterXtermJS(element, /** @type {?} */ (bus), xterm_lib);
+    if(this.serial_adapter && this.serial_adapter.show) this.serial_adapter.show();
+};
