@@ -91,7 +91,7 @@ JS-emulator states with virtio devices are restored too (round 15 passed).
 
 None. A, B and C are done. E2's changes (the Closure errors, so index.html's build/v86_all.js builds) are ready in
 the worktree /home/user/e2 (src/externs.js, Makefile ARCH_PLUGINS for v86_all); if that worktree is gone, redo E2
-from plan.md. D is done (branch Vibe-Claude-rust-only-v86api), E1 is done; E2 is next. The user said: stop the work (and the scheduled tasks) after E2 is finished.
+from plan.md. D is done (branch Vibe-Claude-rust-only-v86api), E1 and E2 are done (2026-12-22): the list A-E is finished. The work was stopped there on the user's instruction and the overnight scheduled tasks were deleted; wait for the user before starting anything new. The user said: stop the work (and the scheduled tasks) after E2 is finished.
 `tests/frontend/arch_state.mjs` needs `images/arch-dl/arch_state-v3.bin.zst` (from https://i.copy.sh/, not in git);
 without it the test is skipped.
 
