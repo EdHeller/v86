@@ -9,6 +9,8 @@ use wasm_bindgen::prelude::*;
 
 /// struct VgaLegacy (VGA_CORE_FIELDS in src/vga.js), as 32-bit numbers
 const LEGACY_SVGA_ENABLED: u32 = 0;
+/// where the four planes start in struct VgaLegacy (src/vga.js VGA_CORE_MEMORY)
+const VGA_CORE_MEMORY: u32 = 72 + 4096;
 const LEGACY_PLANAR_MODE: u32 = 2;
 const LEGACY_GRAPHICAL_MODE: u32 = 6;
 const LEGACY_DIRTY_MIN: u32 = 14;
@@ -67,13 +69,27 @@ pub struct Display {
     plot: (i32, i32),
     redraw: (i32, i32),
     next_vblank: f64,
+    /// what the last frame of a legacy mode showed (sizes, layers, blank): with nothing to replot or redraw and
+    /// this the same, the screen is unchanged and the frame is not drawn again (None: draw)
+    shown: Option<(u32, u32, u32, u32, bool, Vec<[i32; 5]>)>,
 }
 
 impl Display {
+    /// Whether a legacy mode's frame would be the same as the last one drawn; else it is noted as drawn
+    fn unchanged(&mut self) -> bool {
+        let key = (self.size.0, self.size.1, self.virtual_size.0, self.virtual_size.1, self.blank, self.layers.clone());
+        let idle = self.plot.0 > self.plot.1 && self.redraw.0 > self.redraw.1;
+        if idle && self.shown.as_ref() == Some(&key) {
+            return true;
+        }
+        self.shown = Some(key);
+        false
+    }
+
     pub fn new() -> Display {
         Display {
             graphical: false, size: (80, 25), virtual_size: (0, 0), dest: 0, svga_memory: 0, layers: Vec::new(),
-            blank: false, plot: (i32::MAX, 0), redraw: (i32::MAX, 0), next_vblank: 0.0,
+            blank: false, plot: (i32::MAX, 0), redraw: (i32::MAX, 0), next_vblank: 0.0, shown: None,
         }
     }
 
@@ -116,7 +132,7 @@ impl Display {
         let next_vblank = r.f64()?;
         Ok(Display {
             graphical, size: (v[0], v[1]), virtual_size: (v[2], v[3]), dest: v[4], svga_memory: v[5], layers, blank,
-            plot: (i32::MAX, 0), redraw: (i32::MAX, 0), next_vblank,
+            plot: (i32::MAX, 0), redraw: (i32::MAX, 0), next_vblank, shown: None,
         })
     }
 }
@@ -166,7 +182,10 @@ impl Machine {
     }
 
     /// The whole picture drawn again at the next render_frame (after the page lost its canvas, for example)
-    pub fn screen_refresh(&mut self) { self.complete_replot(); }
+    pub fn screen_refresh(&mut self) {
+        self.display.shown = None;
+        self.complete_replot();
+    }
 
     /// The buffer the core draws into, virtual width * virtual height RGBA pixels (screen_virtual_size), as the
     /// last render_frame left it: the layers show parts of it (for tests)
@@ -196,6 +215,7 @@ impl Machine {
         let regs = self.view(self.int("get_vga_regs_addr", &[]) as u32, REGS_EVENTS).to_vec();
         let dest = self.display.dest as f64;
         let layers = if legacy[LEGACY_SVGA_ENABLED as usize] != 0 {
+            self.display.shown = None;
             let (bpp, offset) = (svga[SVGA_BPP as usize], svga[SVGA_OFFSET as usize]);
             if bpp == 8 {
                 let end = (width * height).min(VGA_MEMORY_SIZE.saturating_sub(offset as u32));
@@ -209,6 +229,9 @@ impl Machine {
             vec![[0, 0, 0, width as i32, height as i32]]
         }
         else {
+            if self.display.unchanged() {
+                return Vec::new();
+            }
             let d = &mut self.display;
             let (vw, vh) = (d.virtual_size.0 as i32, d.virtual_size.1 as i32);
             let start = d.plot.0 & !0xF;
@@ -268,6 +291,88 @@ impl Machine {
             *alpha = 0xFF;
         }
         frame
+    }
+}
+
+/// The screen's WebGPU renderer (src/frontend/src/gpu.rs), made by the page for its canvas: Machine.gpu_draw draws
+/// with it in place of render_frame and putImageData
+#[wasm_bindgen]
+pub struct GpuScreen(super::gpu::Gpu);
+
+#[wasm_bindgen]
+impl GpuScreen {
+    /// WebGPU on the canvas (which must have no 2D context), or an error saying why not
+    /// (offscreen: into a texture of its own, for tests in headless browsers, which can't present a WebGPU canvas)
+    pub async fn create(canvas: JsValue, offscreen: bool) -> Result<GpuScreen, JsValue> {
+        Ok(GpuScreen(super::gpu::Gpu::new(&canvas, offscreen).await?))
+    }
+
+    /// The picture drawn last (call right after Machine.gpu_draw), RGBA: a promise of a Uint8Array (for tests)
+    pub fn read_back(&self) -> Result<js_sys::Promise, JsValue> { self.0.read_back() }
+}
+
+#[wasm_bindgen]
+impl Machine {
+    /// The graphical screen drawn on the canvas with WebGPU: false in text mode (nothing drawn)
+    pub fn gpu_draw(&mut self, screen: &mut GpuScreen, canvas: JsValue) -> Result<bool, JsValue> {
+        if !self.display.graphical || self.display.dest == 0 {
+            return Ok(false);
+        }
+        let size = self.display.size;
+        let legacy_at = self.int("get_vga_legacy_addr", &[]) as u32;
+        let legacy = self.view(legacy_at, 8).to_vec();
+        if legacy[LEGACY_SVGA_ENABLED as usize] != 0 {
+            let frame = self.render_frame();
+            if !frame.is_empty() {
+                screen.0.draw_pixels(&canvas, size, &frame)?;
+            }
+            return Ok(true);
+        }
+        let regs = self.view(self.int("get_vga_regs_addr", &[]) as u32, REGS_EVENTS).to_vec();
+        let attribute_mode = regs[REG_ATTRIBUTE_MODE as usize];
+        let color_select = regs[REG_COLOR_SELECT as usize];
+        let (mut mask, mut colorset) = (0xFF, 0);
+        if attribute_mode & 0x80 != 0 {
+            mask &= 0xCF;
+            colorset |= color_select << 4 & 0x30;
+        }
+        let eight_bit = attribute_mode & 0x40 != 0;
+        if !eight_bit {
+            mask &= 0x3F;
+            colorset |= color_select << 4 & 0xC0;
+        }
+        if self.display.unchanged() {
+            return Ok(true);
+        }
+        let d = &mut self.display;
+        // (the whole picture is drawn every time: the CPU's ranges to replot and redraw are not needed)
+        d.plot = (i32::MAX, 0);
+        d.redraw = (i32::MAX, 0);
+        let l = super::gpu::Legacy {
+            addr_shift: 0,
+            addr_substitution: (!regs[REG_CRTC_MODE as usize] & 3) as u32,
+            shift_mode: (legacy[LEGACY_PLANAR_MODE as usize] & 0x60) as u32,
+            pel_width: eight_bit as u32,
+            virtual_width: d.virtual_size.0,
+            virtual_height: d.virtual_size.1,
+            start_address: regs[REG_START_ADDRESS as usize] as u32,
+            mask: mask as u32,
+            colorset: colorset as u32,
+            eight_bit: eight_bit as u32,
+            color_plane_enable: regs[REG_COLOR_PLANE_ENABLE as usize] as u32,
+        };
+        let layers = if d.blank { Vec::new() } else { d.layers.clone() };
+        let l = super::gpu::Legacy { addr_shift: self.int("vga_addr_shift_count", &[]) as u32, ..l };
+        let memory = self.memory();
+        let planes = js_sys::Uint8Array::new_with_byte_offset_and_length(&memory, legacy_at + VGA_CORE_MEMORY, 4 * 64 * 1024);
+        let mut palette = vec![0u32; 256 + 16];
+        js_sys::Uint32Array::new_with_byte_offset_and_length(&memory, self.int("vga_palette_addr", &[]) as u32, 256).copy_to(&mut palette[..256]);
+        let dac_map = js_sys::Uint8Array::new_with_byte_offset_and_length(&memory, self.int("vga_dac_map_addr", &[]) as u32, 16).to_vec();
+        for (i, b) in dac_map.iter().enumerate() {
+            palette[256 + i] = *b as u32;
+        }
+        screen.0.draw_legacy(&canvas, size, &planes, &palette, &layers, &l)?;
+        Ok(true)
     }
 }
 
@@ -437,6 +542,9 @@ pub fn scancode(c: char) -> Option<(u8, bool)> {
         0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x39, // \ z .. / space
     ];
     let b = u8::try_from(c as u32).ok()?;
+    if b == 8 {
+        return Some((0x0E, false)); // backspace (a phone keyboard's deleteContentBackward, in the typing queue)
+    }
     if let Some(i) = LOWER.iter().position(|&x| x == b) {
         return Some((CODES[i], false));
     }

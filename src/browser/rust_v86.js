@@ -162,7 +162,10 @@ RustV86.prototype.init = async function()
     }
     // (a state saved by the JavaScript emulator, as the site's profiles have: src/frontend/src/js_state.rs)
     const initial_state = o.initial_state ? await this.load(o.initial_state, "initial_state", wanted.length, wanted.length + 1) : undefined;
-    const core = await this.load({ url: o.wasm_path || "build/v86.wasm" }, "wasm", wanted.length, wanted.length + 1);
+    // (x86_64 runs on the 64-bit core: v86*.wasm -> v64*.wasm beside it, as src/browser/starter.js)
+    let wasm_path = o.wasm_path || "build/v86.wasm";
+    if(o.cpu_type === "x86_64") wasm_path = wasm_path.replace(/(^|\/)v86((?:-[\w-]+)?\.wasm)$/, "$1v64$2");
+    const core = await this.load({ url: wasm_path }, "wasm", wanted.length, wanted.length + 1);
 
     const net = o.net_device || {};
     const relay = net.relay_url || o.network_relay_url;
@@ -185,6 +188,7 @@ RustV86.prototype.init = async function()
         "acpi": !!o.acpi,
         "cpu_cores": o.cpu_cores || 1,
         "cpuid_level": o.cpuid_level,
+        "cpu_type": o.cpu_type || "x86",
         // (a saved state has its kernel in memory)
         "bzimage_initrd_from_filesystem": !!o.bzimage_initrd_from_filesystem && !initial_state,
     });
@@ -192,7 +196,8 @@ RustV86.prototype.init = async function()
     if(relay_socket) this.connect_relay(relay);
     if(o.filesystem) this.fs9p = {};
     if(files.cdrom) this.v86.cpu.devices.cdrom = { has_disk: () => true, buffer: null };
-    this.setup_screen(o.screen && o.screen.container);
+    // (webgpu: "offscreen" for tests: src/frontend/src/gpu.rs)
+    this.setup_screen(o.screen && o.screen.container, !!o.webgpu && front["GpuScreen"], o.webgpu === "offscreen");
     this.setup_input();
     this.emit("emulator-loaded");
     this.emit("emulator-ready");
@@ -370,13 +375,33 @@ RustV86.prototype.destroy = async function()
 // --- the screen: the text in the container's first div, graphics in its canvas ---
 
 /** @param {Element|undefined} container */
-RustV86.prototype.setup_screen = function(container)
+RustV86.prototype.setup_screen = function(container, gpu_screen, offscreen)
 {
     this.container = container || null;
     if(!container) return;
     this.text_element = container.querySelector("div");
     this.canvas = container.querySelector("canvas");
-    this.context = this.canvas && this.canvas.getContext("2d");
+    // (webgpu: the graphical screen drawn by WebGPU, src/frontend/src/gpu.rs; where it fails, the 2D canvas)
+    if(gpu_screen && this.canvas)
+    {
+        this.context = null;
+        gpu_screen["create"](this.canvas, !!offscreen).then(gpu => { this.gpu = gpu; this.emit("screen-webgpu", true); }, e => {
+            console.warn("WebGPU not used: " + e);
+            // (a canvas that has a WebGPU context gets no 2D one)
+            const canvas = document.createElement("canvas");
+            canvas.style.cssText = this.canvas.style.cssText;
+            canvas.className = this.canvas.className;
+            this.canvas.replaceWith(canvas);
+            this.canvas = canvas;
+            this.context = canvas.getContext("2d");
+            this.machine && this.machine["screen_refresh"]();
+            this.emit("screen-webgpu", false);
+        });
+    }
+    else
+    {
+        this.context = this.canvas && this.canvas.getContext("2d");
+    }
     container.style.display = "block";
     const draw = () => {
         this.frame_request = requestAnimationFrame(draw);
@@ -397,9 +422,16 @@ RustV86.prototype.draw = function()
         this.screen_size = size;
         this.emit("screen-set-size", size);
     }
+    // (back to graphics: the canvas drawn again whole, render_frame skips unchanged frames)
+    if(graphical && !this.was_graphical) m["screen_refresh"]();
+    this.was_graphical = graphical;
     if(this.text_element) this.text_element.style.display = graphical ? "none" : "block";
     if(this.canvas) this.canvas.style.display = graphical ? "block" : "none";
-    if(graphical && this.context)
+    if(graphical && this.gpu)
+    {
+        m["gpu_draw"](this.gpu, this.canvas);
+    }
+    else if(graphical && this.context)
     {
         const frame = m["render_frame"]();
         if(!frame.length) return;
@@ -437,7 +469,19 @@ RustV86.prototype.screen_go_fullscreen = function()
 RustV86.prototype.screen_make_screenshot = function()
 {
     const image = new Image();
-    if(this.machine && this.machine["screen_graphical"]() && this.canvas)
+    if(this.machine && this.machine["screen_graphical"]() && this.gpu)
+    {
+        // (a WebGPU canvas's picture is gone after it was shown: the frame drawn again on the CPU)
+        this.machine["screen_refresh"]();
+        const [width, height] = this.machine["screen_size"]();
+        const frame = this.machine["render_frame"]();
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        if(frame.length) canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(frame.buffer, frame.byteOffset, frame.length), width, height), 0, 0);
+        image.src = canvas.toDataURL();
+    }
+    else if(this.machine && this.machine["screen_graphical"]() && this.canvas)
     {
         image.src = this.canvas.toDataURL();
     }
@@ -488,6 +532,42 @@ RustV86.prototype.setup_input = function()
     this.listen(document, "wheel", e => {
         if(this.machine && this.mouse_enabled && locked()) { this.machine["mouse_wheel"](-Math.sign(e.deltaY), 0); e.preventDefault(); }
     }, { passive: false });
+    // phones' on-screen keyboards (Android): their keydown has no code (keyCode 229), the text comes as input
+    // events on the page's phone_keyboard textarea, as src/browser/keyboard.js handles them
+    this.listen(window, "input", e => {
+        if(!this.machine || !this.running || typing(e) || !e.inputType) return;
+        if(e.inputType === "insertText" && e.data) this.machine["send_text"](e.data);
+        else if(e.inputType === "insertLineBreak") this.machine["send_text"]("\n");
+        else if(e.inputType === "deleteContentBackward") this.machine["send_text"]("\b");
+    }, false);
+    // touch: a finger moved over the screen moves the mouse, a tap clicks (Android has no pointer lock; as
+    // src/browser/mouse.js, plus the tap)
+    if(this.container)
+    {
+        let touch = null;
+        const point = e => e.changedTouches && e.changedTouches[e.changedTouches.length - 1];
+        this.listen(this.container, "touchstart", e => {
+            const t = point(e);
+            if(t) touch = { x: t.clientX, y: t.clientY, start: Date.now(), moved: 0 };
+        }, { passive: true });
+        this.listen(this.container, "touchmove", e => {
+            const t = point(e);
+            if(!t || !touch || !this.machine || !this.mouse_enabled || !this.machine["screen_graphical"]()) return;
+            const dx = t.clientX - touch.x, dy = t.clientY - touch.y;
+            touch.x = t.clientX; touch.y = t.clientY; touch.moved += Math.abs(dx) + Math.abs(dy);
+            this.machine["mouse_move"](dx, -dy);
+            e.preventDefault();
+        }, { passive: false });
+        this.listen(this.container, "touchend", () => {
+            if(touch && this.machine && this.mouse_enabled && this.machine["screen_graphical"]() &&
+                touch.moved < 10 && Date.now() - touch.start < 300)
+            {
+                this.machine["mouse_buttons"](true, false, false);
+                setTimeout(() => this.machine && this.machine["mouse_buttons"](false, false, false), 50);
+            }
+            touch = null;
+        }, false);
+    }
     if(this.container)
     {
         this.listen(this.container, "click", () => {

@@ -15,6 +15,7 @@ use wasm_bindgen::JsCast;
 
 mod floppy;
 mod fs9p;
+mod gpu;
 mod ide;
 mod input;
 mod js_state;
@@ -474,7 +475,9 @@ impl Machine {
         if let Some(level) = get(config, "cpuid_level").as_f64().filter(|&l| l > 0.0) {
             self.call("set_cpuid_level", &[num(level)]);
         }
-        self.call("set_long_mode_supported", &[JsValue::from_bool(false)]);
+        // (cpu_type "x86_64": the 64-bit core, build/v64.wasm, reports long mode; else a 32-bit x86, as upstream v86)
+        let long_mode = get(config, "cpu_type").as_string().as_deref() == Some("x86_64");
+        self.call("set_long_mode_supported", &[JsValue::from_bool(long_mode)]);
         self.call("boot_setup", &[JsValue::from_bool(false), JsValue::from_bool(false)]);
         // ACPI (acpi: true; src/cpu.js acpi_enabled): the APIC and I/O APIC, the tables SeaBIOS builds, the PM block;
         // and then cores that take turns on this thread (cpu_cores, 1-8: src/rust/cpu/smp.rs)

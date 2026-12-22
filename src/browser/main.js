@@ -1525,6 +1525,19 @@ function onload()
             homepage: "https://github.com/h5n1xp/CuriOS",
         },
         {
+            id: "templeos",
+            name: "TempleOS",
+            // (64-bit only: the Rust front end runs it on build/v64.wasm)
+            cpu_type: "x86_64",
+            memory_size: 512 * 1024 * 1024,
+            cdrom: {
+                url: host + "TempleOS.ISO",
+                size: 17350656,
+                async: false,
+            },
+            homepage: "https://templeos.org/",
+        },
+        {
             id: "os64",
             name: "OS64",
             cdrom: {
@@ -1918,6 +1931,7 @@ function onload()
         [   // Arch:
             { id: "16bit", condition: os => os.arch === "16-bit" },
             { id: "32bit", condition: os => os.arch === "32-bit" },
+            { id: "64bit", condition: os => os.arch === "64-bit" },
         ],
         [   // Lang:
             { id: "asm", condition: os => os.languages.has("ASM") },
@@ -2122,6 +2136,7 @@ function start_emulation(profile, query_args)
         settings.bzimage_initrd_from_filesystem = profile.bzimage_initrd_from_filesystem;
         settings.mac_address_translation = profile.mac_address_translation;
         settings.cpuid_level = profile.cpuid_level;
+        settings.cpu_type = profile.cpu_type;
         settings.acpi = profile.acpi;
         settings.memory_size = profile.memory_size;
         settings.vga_memory_size = profile.vga_memory_size;
@@ -2451,12 +2466,16 @@ function start_emulation(profile, query_args)
         cmdline: settings.cmdline,
         bzimage_initrd_from_filesystem: settings.bzimage_initrd_from_filesystem,
         acpi: settings.acpi,
+        // (the Rust front end draws the graphical screen with WebGPU: ?webgpu=1)
+        webgpu: query_args && query_args.get("webgpu") === "offscreen" ? "offscreen" :
+            query_args && query_args.has("webgpu") && bool_arg(query_args.get("webgpu")),
         disable_jit: settings.disable_jit,
         initial_state: settings.initial_state,
         filesystem: settings.filesystem || {},
         disable_speaker: settings.disable_audio,
         mac_address_translation: settings.mac_address_translation,
         cpuid_level: settings.cpuid_level,
+        cpu_type: settings.cpu_type,
     });
 
     if(DEBUG) window.emulator = emulator;
