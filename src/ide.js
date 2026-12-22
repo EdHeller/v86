@@ -749,6 +749,9 @@ IDEInterface.prototype.get_state = function()
     state[26] = this.data_end;
     state[27] = this.current_atapi_command;
     state[28] = this.buffer;
+    // (a read or write under way: asked for again after a restore, src/rust/cpu/ide.rs ide_pending, ide_resume)
+    const exports = this.cpu.wm.exports;
+    state[29] = Array.from(new Float64Array(this.cpu.wasm_memory.buffer, exports["ide_pending"](this.channel_nr, this.interface_nr) >>> 0, 8));
     return state;
 };
 
@@ -783,6 +786,12 @@ IDEInterface.prototype.set_state = function(state)
     this.drive_connected = !!(this.is_atapi || this.buffer);
     this.medium_changed = MEDIUM_CHANGED_NONE;
     this.cancel_io_operations();
+    if(state[29] && state[29][0] && this.buffer)
+    {
+        const exports = this.cpu.wm.exports;
+        new Float64Array(this.cpu.wasm_memory.buffer, exports["ide_pending"](this.channel_nr, this.interface_nr) >>> 0, 8).set(state[29]);
+        exports["ide_resume"](this.channel_nr, this.interface_nr);
+    }
 };
 
 /** The interface of a channel and drive (the core's imports name them by number) */

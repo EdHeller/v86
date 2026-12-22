@@ -436,6 +436,8 @@ struct Drive {
     /// the bytes of a read (ide_io_buffer) or of a write
     io: Vec<u8>,
     pending: Option<(i32, Pending)>,
+    /// where in the image the pending read is (its start and length), for snapshots (ide_pending, ide_resume)
+    read_at: (f64, i32),
     next_id: i32,
 }
 
@@ -469,6 +471,7 @@ unsafe fn dv(n: usize, d: usize) -> &'static mut Drive {
             data: vec![0; 64 * 1024],
             io: Vec::new(),
             pending: None,
+            read_at: (0.0, 0),
             next_id: 1,
         };
         Box::new([[new(), new()], [new(), new()]])
@@ -659,6 +662,7 @@ unsafe fn read_image(n: usize, d: usize, start: f64, length: i32, pending: Pendi
     let id = drive.next_id;
     drive.next_id = drive.next_id.wrapping_add(1).max(1);
     drive.pending = Some((id, pending));
+    drive.read_at = (start, length);
     js::ide_read(n as i32, d as i32, id, start, length as f64);
 }
 
@@ -1691,6 +1695,51 @@ pub unsafe fn ide_write_done(n: i32, d: i32, id: i32) {
     push_irq(n);
     channel(n).dma_status &= !1;
     dv(n, d).f.current_command = -1;
+}
+
+/// A read or write under way in snapshots (ide.js get_state, set_state): kind (0 none, 1 ATA read, 2 ATA DMA read,
+/// 3 ATAPI read, 4 ATAPI DMA read, 5 ATA DMA write), the read's start and length, then the Pending's numbers
+static mut PENDING: [f64; 8] = [0.0; 8];
+
+/// The drive's read or write under way, in PENDING (its address)
+#[no_mangle]
+pub unsafe fn ide_pending(n: i32, d: i32) -> u32 {
+    let drive = dv(n as usize & 1, d as usize & 1);
+    let (start, length) = drive.read_at;
+    let (kind, a, b, c, e) = match drive.pending {
+        None => (0, 0, 0, 0, false),
+        Some((_, Pending::AtaRead { cmd, count, byte_count, is_single })) => (1, cmd, count, byte_count, is_single),
+        Some((_, Pending::AtaReadDma { count })) => (2, count, 0, 0, false),
+        Some((_, Pending::AtapiRead { req_length })) => (3, req_length, 0, 0, false),
+        Some((_, Pending::AtapiReadDma)) => (4, 0, 0, 0, false),
+        Some((_, Pending::AtaWriteDma { count })) => (5, count, 0, 0, false),
+    };
+    PENDING = [kind as f64, start, length as f64, a as f64, b as f64, c as f64, e as u8 as f64, 0.0];
+    &raw mut PENDING as u32
+}
+
+/// After a snapshot's restore: the read in PENDING asked for again (its bytes had not come when the snapshot was
+/// saved: the guest waits for them); a DMA write ends (its bytes went to the image before the snapshot)
+#[no_mangle]
+pub unsafe fn ide_resume(n: i32, d: i32) {
+    let (n, d) = (n as usize & 1, d as usize & 1);
+    let [kind, start, length, a, b, c, e, _] = PENDING;
+    let (a, b, c) = (a as i32, b as i32, c as i32);
+    let pending = match kind as i32 {
+        1 => Pending::AtaRead { cmd: a, count: b, byte_count: c, is_single: e != 0.0 },
+        2 => Pending::AtaReadDma { count: a },
+        3 => Pending::AtapiRead { req_length: a },
+        4 => Pending::AtapiReadDma,
+        5 => {
+            let id = dv(n, d).next_id;
+            dv(n, d).next_id = id.wrapping_add(1).max(1);
+            dv(n, d).pending = Some((id, Pending::AtaWriteDma { count: a }));
+            ide_write_done(n as i32, d as i32, id);
+            return;
+        },
+        _ => return,
+    };
+    read_image(n, d, start, length as i32, pending);
 }
 
 /// Reads and writes under way are forgotten

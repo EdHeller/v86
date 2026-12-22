@@ -3,7 +3,7 @@
 cd "$(dirname "$0")/../.."
 timeout 1500 node tests/x64/run.js 2>&1 | grep -v "^ok" | tail -4
 timeout 2400 node tests/nasm/run.js --force-jit 2>&1 | grep -v "Worker killed" | tail -1
-for t in state serial reboot reset floppy 2g-mem cdrom-insert-eject iso9660 clean-shutdown parallel; do
+for t in state state-pending-read serial reboot reset floppy 2g-mem cdrom-insert-eject iso9660 clean-shutdown parallel; do
   echo "== $t: $(timeout 900 node tests/api/$t.js 2>&1 | grep -v '^\s*at ' | tail -2 | tr '\n' ' ' | cut -c1-160)"
 done
 for t in vmware sb16; do
