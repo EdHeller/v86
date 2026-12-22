@@ -45,6 +45,11 @@ const PIXEL_BUFFER_SIZE: i32 = 8 * 64 * 1024;
 /// how often the vertical retrace comes (src/vga.js vblank_period: 60 Hz)
 const VBLANK_MS: f64 = 1000.0 / 60.0;
 
+thread_local! {
+    /// the text screen's cells as screen_text_version last saw them, and its version
+    static TEXT_SEEN: std::cell::RefCell<(Vec<i32>, u32)> = const { std::cell::RefCell::new((Vec::new(), 0)) };
+}
+
 /// What the display shows, as src/vga.js follows it
 pub struct Display {
     graphical: bool,
@@ -140,6 +145,24 @@ impl Machine {
             }
         }
         grid.into_iter().map(|row| row.into_iter().collect::<String>().trim_end().to_string()).collect()
+    }
+
+    /// A number that changes when the text screen does (its cells, size or mode): the page fetches screen_text only
+    /// then, not on every frame
+    pub fn screen_text_version(&self) -> u32 {
+        let count = if self.display.graphical { 0 } else { self.int("vga_text_cells", &[num(1.0), num(0.0)]) as u32 };
+        let cells = self.view(self.int("vga_text_cells_addr", &[]) as u32, 6 * count);
+        let mut key = vec![0i32; cells.length() as usize];
+        cells.copy_to(&mut key);
+        key.extend_from_slice(&[self.display.size.0 as i32, self.display.size.1 as i32, self.display.graphical as i32]);
+        TEXT_SEEN.with(|seen| {
+            let mut seen = seen.borrow_mut();
+            if seen.0 != key {
+                seen.0 = key;
+                seen.1 = seen.1.wrapping_add(1);
+            }
+            seen.1
+        })
     }
 
     /// The whole picture drawn again at the next render_frame (after the page lost its canvas, for example)

@@ -120,16 +120,28 @@ pub(crate) fn truthy(v: &JsValue) -> bool { v.as_f64().map_or(v.as_bool() == Som
 thread_local! {
     /// What the machine's clock is ahead of the host's (a restored state's clock continues from its saved time)
     static CLOCK_OFFSET: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+    /// performance.now and performance (None: no performance, Date.now then)
+    static NOW: std::cell::RefCell<Option<Option<(Function, JsValue)>>> = const { std::cell::RefCell::new(None) };
 }
+
+/// How long run_slice runs the core at most (in 1 ms slices)
+const SLICE_MS: f64 = 4.0;
 
 /// The machine's clock in milliseconds: performance.now(), or Date.now() where there is no performance (and the
 /// offset of a restore)
 pub(crate) fn microtick() -> f64 {
-    let performance = get(&js_sys::global(), "performance");
-    let host = match get(&performance, "now").dyn_into::<Function>() {
-        Ok(now) => now.call0(&performance).ok().and_then(|v| v.as_f64()).unwrap_or_else(js_sys::Date::now),
-        Err(_) => js_sys::Date::now(),
-    };
+    // (performance.now, looked up once: the core asks for the clock many times a slice)
+    let host = NOW.with(|now| {
+        let mut now = now.borrow_mut();
+        if now.is_none() {
+            let performance = get(&js_sys::global(), "performance");
+            *now = Some(get(&performance, "now").dyn_into::<Function>().ok().map(|f| (f, performance)));
+        }
+        match now.as_ref().unwrap() {
+            Some((f, performance)) => f.call0(performance).ok().and_then(|v| v.as_f64()).unwrap_or_else(js_sys::Date::now),
+            None => js_sys::Date::now(),
+        }
+    });
     host + CLOCK_OFFSET.with(|o| o.get())
 }
 
@@ -260,8 +272,17 @@ impl Machine {
     /// One slice of the main loop, then the output it produced collected
     /// @return milliseconds until the machine wants to run again
     pub fn run_slice(&mut self) -> f64 {
-        let t = self.call("main_loop", &[]).as_f64().unwrap_or(0.0);
-        self.drain_events();
+        // the core's slices are 1 ms (TIME_PER_FRAME): several in a row while it wants to run on, up to
+        // SLICE_MS, so the page's task and its message to itself come once per batch, not once a millisecond
+        let start = microtick();
+        let mut t;
+        loop {
+            t = self.call("main_loop", &[]).as_f64().unwrap_or(0.0);
+            self.drain_events();
+            if t > 0.0 || microtick() - start >= SLICE_MS || !self.input_idle() {
+                break;
+            }
+        }
         self.drain_serial();
         self.sync_screen();
         self.flush_mouse();
@@ -362,6 +383,9 @@ const TYPING_INTERVAL_INSTRUCTIONS: u32 = 2_000_000;
 
 impl Machine {
     /// The next of send_text's keys when it is due: whether keys are left
+    /// No text being typed (send_text paces its keys by the slices)
+    fn input_idle(&self) -> bool { self.typing.is_empty() }
+
     fn type_next(&mut self) -> bool {
         if self.typing.is_empty() {
             return false;

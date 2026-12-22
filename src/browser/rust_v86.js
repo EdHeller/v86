@@ -400,6 +400,10 @@ RustV86.prototype.draw = function()
     }
     else if(!graphical && this.text_element)
     {
+        // (the rows only when the text screen changed)
+        const version = m["screen_text_version"]();
+        if(version === this.text_version) return;
+        this.text_version = version;
         const text = m["screen_text"]().join("\n");
         if(text !== this.last_text) this.text_element.textContent = this.last_text = text;
     }
