@@ -885,6 +885,42 @@ pub unsafe fn call_interrupt_vector(
         return;
     }
 
+    // An exception while delivering another (the page walk for the IDT, the GDT or the stack faults): a double
+    // fault where a real cpu raises one, a triple fault (the machine resets) while delivering a double fault.
+    // Without this a page fault while delivering a page fault recursed until the host's stack overflowed (OpenBSD)
+    let outer = DELIVERING;
+    let (mut nr, mut code) = (interrupt_nr, error_code);
+    if outer >= 0 && !is_software_int {
+        if outer == CPU_EXCEPTION_DF {
+            dbg_log!("triple fault: exception {} while delivering a double fault, the machine resets", nr);
+            DELIVERING = -1;
+            jit_block_boundary = true;
+            js::io_port_write8(0x64, 0xFE);
+            return;
+        }
+        let contributory = |v: i32| v == CPU_EXCEPTION_DE || v == CPU_EXCEPTION_TS || v == CPU_EXCEPTION_NP
+            || v == CPU_EXCEPTION_SS || v == CPU_EXCEPTION_GP;
+        if outer == CPU_EXCEPTION_PF && (nr == CPU_EXCEPTION_PF || contributory(nr)) || contributory(outer) && contributory(nr) {
+            dbg_log!("double fault: exception {} while delivering exception {}", nr, outer);
+            nr = CPU_EXCEPTION_DF;
+            code = Some(0);
+        }
+    }
+    // (exceptions only: a fault while delivering an interrupt or a software int is delivered as itself)
+    DELIVERING = if !is_software_int && nr < 32 { nr } else { -1 };
+    call_interrupt_vector_protected(nr, is_software_int, code);
+    DELIVERING = outer;
+}
+
+/// The exception being delivered (-1: none), for double and triple faults
+static mut DELIVERING: i32 = -1;
+
+/// call_interrupt_vector outside long mode
+unsafe fn call_interrupt_vector_protected(
+    interrupt_nr: i32,
+    is_software_int: bool,
+    error_code: Option<i32>,
+) {
     if *protected_mode {
         if vm86_mode() && *cr.offset(4) & CR4_VME != 0 {
             panic!("Unimplemented: VME");
@@ -2274,7 +2310,7 @@ pub unsafe fn do_page_walk(
             (page_dir_addr, page_dir_entry as i32)
         }
         else {
-            let page_dir_addr = *cr.offset(3) as u32 + (((addr as u32) >> 22) << 2);
+            let page_dir_addr = (*cr.offset(3) as u32 & 0xFFFFF000) + (((addr as u32) >> 22) << 2);
             let page_dir_entry = memory::read32s(page_dir_addr);
             (page_dir_addr, page_dir_entry)
         };
@@ -3260,16 +3296,16 @@ pub unsafe fn set_cr3(mut cr3: i32) {
             load_pdpte(cr3);
         }
     }
-    else {
-        cr3 &= !0b111111100111;
-        dbg_assert!(cr3 & 0xFFF == 0, "TODO");
-    }
+    // (with 32-bit paging the low 12 bits are not used but are kept, as a real cpu keeps them: OpenBSD's switch
+    // to PAE writes cr3 = page directory | 0xfe0, puts the PDPT in the last 32 bytes of that page and sets
+    // CR4.PAE, which loads the PDPT from there)
     *cr.offset(3) = cr3;
     clear_tlb();
 }
 
 pub unsafe fn load_pdpte(cr3: i32) {
-    dbg_assert!(cr3 & 0b1111 == 0);
+    // (the PDPT is 32-byte aligned: the low bits of a cr3 written without PAE are not part of its address)
+    let cr3 = cr3 & !0x1F;
     // dbg_log!("load_pdpte cr3={:#010x}", cr3 as u32);
     for i in 0..4 {
         let mut pdpt_entry = memory::read64s(cr3 as u32 + 8 * i as u32) as u64;
@@ -3798,10 +3834,16 @@ unsafe fn jit_run_interpreted(mut phys_addr: u32) {
             jit_block_boundary = true;
         }
 
-        if !*is_32 && !*is_64 && *instruction_pointer - get_seg_cs() >= 0x10000 {
-            // the instruction pointer of 16-bit code wraps around at 64k
-            *instruction_pointer -= 0x10000;
-            jit_block_boundary = true;
+        if !*is_32 && !*is_64 {
+            // the instruction pointer of 16-bit code wraps around at 64k when an instruction runs past 0xFFFF; not
+            // when a jump put it above (a 32-bit far jump to a 16-bit segment with a large limit: 9legacy's switch
+            // to real mode runs at 0x48:0x100229)
+            let start = (start_eip - get_seg_cs()) as u32;
+            let end = (*instruction_pointer - get_seg_cs()) as u32;
+            if start < 0x10000 && end >= 0x10000 && end - start <= 15 {
+                *instruction_pointer -= 0x10000;
+                jit_block_boundary = true;
+            }
         }
 
         if jit_block_boundary

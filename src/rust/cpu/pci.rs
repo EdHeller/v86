@@ -487,6 +487,35 @@ pub unsafe fn pci_update_pam() {
         set_region(0xC0000 + i * 0x8000 + 0x4000, byte(pam + 1 + i as usize) >> 4 & 3);
     }
     super::memory::set_pam_read_only(lo, hi);
+    // (pages 0xF0 to 0xFF, the BIOS's segment: bits 48 to 63)
+    if hi >> 16 != 0 {
+        hide_mp_table();
+    }
+}
+
+/// Without ACPI the machine has no local APIC or I/O APIC (CPUID says so), but SeaBIOS writes an MP table with an
+/// I/O APIC all the same: an OS that trusts it (OpenBSD's mpbios) finds no I/O APIC there ("version 0, 1 pins") and
+/// panics routing interrupts. So once the BIOS's segment is made read-only (the end of its setup, the table
+/// written) its floating pointer is hidden, as on a machine without an APIC
+unsafe fn hide_mp_table() {
+    if *super::global_pointers::acpi_enabled {
+        return;
+    }
+    let mem = super::memory::mem8;
+    for (start, end) in [(0xF0000u32, 0x100000u32), (0x9FC00, 0xA0000)] {
+        if end > *super::global_pointers::memory_size {
+            continue;
+        }
+        let mut at = start;
+        while at < end {
+            let p = mem.offset(at as isize);
+            if *p == b'_' && *p.offset(1) == b'M' && *p.offset(2) == b'P' && *p.offset(3) == b'_' {
+                *p.offset(1) = b'X';
+                dbg_log!("no APIC: the BIOS's MP table at {:x} hidden", at);
+            }
+            at += 16;
+        }
+    }
 }
 
 /// The Q35 chipset routes PCI interrupts in JavaScript (src/q35.js): devices in the core leave theirs to it

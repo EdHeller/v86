@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Boots the site's profiles (src/browser/main.js) on debug.html, with the release core and BIOS as the site's
-// index.html has them (debug.html's debug builds are slower and stop at their debug assertions), images through tools/port/os_server.mjs (images/,
-// else downloaded from i.copy.sh), and records per profile: page errors, console errors, the instruction count, the
+// index.html has them (debug.html's debug builds are slower and stop at their debug assertions), images through
+// tools/port/os_server.mjs (images/, else downloaded from i.copy.sh), and records per profile: page errors, console
+// errors, the instruction count, the
 // screen (text, or graphical with its size and how many colours it shows), a screenshot, and a verdict:
 //   fail   a page error, a download error, a known failure on the screen (no bootable device, a kernel panic, ...),
 //          or the CPU stopped (no instructions in the last seconds while the screen is still the BIOS's)
@@ -44,8 +45,9 @@ async function check(id)
     const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
     if(!process.env.DEBUG_BUILDS)
     {
-        // (the release builds instead of debug.html's: build/v86-debug.wasm, bios/seabios-debug.bin, ...)
-        await page.route(/\/(build\/v86-debug\.wasm|bios\/(sea|vga)bios-debug\.bin)(\?.*)?$/, route => {
+        // (the release builds instead of debug.html's: build/v86-debug.wasm, build/v64-debug.wasm (the JavaScript
+        // emulator's), bios/seabios-debug.bin, ...)
+        await page.route(/\/(build\/v(86|64)-debug\.wasm|bios\/(sea|vga)bios-debug\.bin)(\?.*)?$/, route => {
             const file = new URL(route.request().url()).pathname.replace("-debug", "");
             route.fulfill({ path: ROOT + file.slice(1), headers: { "access-control-allow-origin": "*" } });
         });
