@@ -486,6 +486,91 @@ pub unsafe fn j64_alu(op: i32, a: i64, b: i64, bits: i32) -> i64 {
     long_mode::jit_alu(op as u8, a as u64, b as u64, bits) as i64
 }
 
+/// Whether compiled code does the x87 instructions of X87_FORMS itself (else the interpreter does them)
+pub static mut X87_JIT: bool = true;
+/// j64_x87's operation that pops the FPU stack (after a store that pops)
+const X87_POP: u16 = 0xFFFF;
+
+/// The x87 forms with a memory operand that compiled code does (opcode << 3 | ModRM.reg): the operand's size,
+/// whether it is a store, whether the store pops
+fn x87_form(op: u16) -> Option<(u32, bool, bool)> {
+    Some(match (op >> 3, op & 7) {
+        // fadd fmul fcom fcomp fsub fsubr fdiv fdivr with m32 / m64
+        (0xD8, _) => (32, false, false),
+        (0xDC, _) => (64, false, false),
+        // fld m32 / m64, fild m32 / m16 / m64
+        (0xD9, 0) | (0xDB, 0) => (32, false, false),
+        (0xDD, 0) | (0xDF, 5) => (64, false, false),
+        (0xDF, 0) => (16, false, false),
+        // fst / fstp m32, fist / fistp m32, fst / fstp m64, fist / fistp m16, fistp m64
+        (0xD9, 2) | (0xDB, 2) => (32, true, false),
+        (0xD9, 3) | (0xDB, 3) => (32, true, true),
+        (0xDD, 2) => (64, true, false),
+        (0xDD, 3) | (0xDF, 7) => (64, true, true),
+        (0xDF, 2) => (16, true, false),
+        (0xDF, 3) => (16, true, true),
+        _ => return None,
+    })
+}
+
+/// An x87 instruction of X87_FORMS on its memory operand's value (as the interpreter's handlers in fpu.rs, without
+/// the memory access, which the compiled code does): a load or an operation gets the value `v`; a store returns the
+/// value to write (its pop is X87_POP, after the write)
+#[cfg_attr(feature = "x86_64", no_mangle)]
+pub unsafe fn j64_x87(op: i32, v: i64, _unused: i64, _bits: i32) -> i64 {
+    use crate::cpu::fpu::*;
+    use crate::softfloat::F80;
+    let op = op as u16;
+    if op == X87_POP {
+        fpu_pop();
+        return 0;
+    }
+    let m32 = |v: i64| {
+        F80::clear_exception_flags();
+        let x = F80::of_f32(v as i32);
+        *crate::cpu::global_pointers::fpu_status_word |= F80::get_exception_flags() as u16;
+        x
+    };
+    let m64 = |v: i64| {
+        F80::clear_exception_flags();
+        let x = F80::of_f64(v as u64);
+        *crate::cpu::global_pointers::fpu_status_word |= F80::get_exception_flags() as u16;
+        x
+    };
+    match (op >> 3, op & 7) {
+        (0xD8, r) | (0xDC, r) => {
+            let x = if op >> 3 == 0xD8 { m32(v) } else { m64(v) };
+            match r {
+                0 => fpu_fadd(0, x),
+                1 => fpu_fmul(0, x),
+                2 => fpu_fcom(x),
+                3 => fpu_fcomp(x),
+                4 => fpu_fsub(0, x),
+                5 => fpu_fsubr(0, x),
+                6 => fpu_fdiv(0, x),
+                _ => fpu_fdivr(0, x),
+            }
+        },
+        (0xD9, 0) => fpu_push(m32(v)),
+        (0xDD, 0) => fpu_push(m64(v)),
+        (0xDB, 0) => fpu_push(F80::of_i32(v as i32)),
+        (0xDF, 0) => fpu_push(F80::of_i32(v as i16 as i32)),
+        (0xDF, 5) => fpu_push(F80::of_i64(v)),
+        (0xD9, 2) | (0xD9, 3) => {
+            F80::clear_exception_flags();
+            let x = fpu_get_st0().to_f32();
+            *crate::cpu::global_pointers::fpu_status_word |= F80::get_exception_flags() as u16;
+            return x as u32 as i64;
+        },
+        (0xDD, 2) | (0xDD, 3) => return fpu_get_st0().to_f64() as i64,
+        (0xDB, 2) | (0xDB, 3) => return fpu_convert_to_i32(fpu_get_st0()) as u32 as i64,
+        (0xDF, 2) | (0xDF, 3) => return fpu_convert_to_i16(fpu_get_st0()) as u16 as i64,
+        (0xDF, 7) => return fpu_convert_to_i64(fpu_get_st0()),
+        _ => {},
+    }
+    0
+}
+
 #[cfg_attr(feature = "x86_64", no_mangle)]
 pub unsafe fn j64_read(addr: i64, bits: i32) -> i64 {
     crate::cpu::long_mem::count_slow_access(addr as u64, bits as u32, false, *cpl == 3);
@@ -776,6 +861,8 @@ enum Insn {
     Sext { opcode: u8, bits: u32 },
     /// mul (4), imul (5), div (6), idiv (7) with the accumulator (and rdx)
     MulDiv { op: u8, bits: u32, src: Opd },
+    /// an x87 instruction with a memory operand of `bits` (X87_FORMS): opcode << 3 | ModRM.reg
+    X87 { op: u16, bits: u32, mem: Opd },
     Cmpxchg { bits: u32, dst: Opd, src: u8, src_rex: bool },
     Xadd { bits: u32, dst: Opd, src: u8, src_rex: bool },
     Rdtsc,
@@ -831,7 +918,7 @@ fn kind(i: &Insn) -> u32 {
         Insn::Bt { .. } => 17,
         Insn::Str { .. } => 18,
         Insn::Neg { .. } | Insn::Not { .. } | Insn::Bswap { .. } => 19,
-        Insn::Imul { .. } | Insn::MulDiv { .. } => 20,
+        Insn::Imul { .. } | Insn::MulDiv { .. } | Insn::X87 { .. } => 20,
         Insn::Cmpxchg { .. } | Insn::Xadd { .. } | Insn::Rdtsc | Insn::Rdtscp | Insn::IfFlag { .. } | Insn::Pushf | Insn::Swapgs => 22,
         Insn::SseMov { .. } | Insn::SseLogic { .. } | Insn::SseMovd { .. } | Insn::SseMovq { .. } | Insn::SsePunpcklqdq { .. } | Insn::SseLane { .. } => 23,
         Insn::CallInd { .. } | Insn::JmpInd { .. } => 21,
@@ -1087,6 +1174,15 @@ fn decode(code: &[u8], rip: u64) -> Option<(Insn, usize)> {
         0xA4 | 0xA5 | 0xAA | 0xAB | 0xAC | 0xAD | 0xA6 | 0xA7 | 0xAE | 0xAF => {
             let bits = if opcode & 1 == 0 { 8 } else { osz };
             Insn::Str { opcode, rep, bits, asz32: p.asz32, seg: p.seg }
+        },
+        0xD8..=0xDF if rep == 0 && unsafe { X87_JIT } => {
+            let m = modrm(&mut c, &p)?;
+            let op = (opcode as u16) << 3 | (m.reg & 7) as u16;
+            let bits = x87_form(op)?.0;
+            if !matches!(m.rm, Opd::Mem(_)) {
+                return None;
+            }
+            Insn::X87 { op, bits, mem: m.rm }
         },
         0xF6 | 0xF7 => {
             let bits = if opcode == 0xF6 { 8 } else { osz };
@@ -1440,6 +1536,7 @@ fn decode(code: &[u8], rip: u64) -> Option<(Insn, usize)> {
         Insn::Xchg { bits, a, b } => Insn::Xchg { bits, a: fix(a), b: fix(b) },
         Insn::Push { bits, src } => Insn::Push { bits, src: fix(src) },
         Insn::MulDiv { op, bits, src } => Insn::MulDiv { op, bits, src: fix(src) },
+        Insn::X87 { op, bits, mem } => Insn::X87 { op, bits, mem: fix(mem) },
         Insn::Cmpxchg { bits, dst, src, src_rex } => Insn::Cmpxchg { bits, dst: fix(dst), src, src_rex },
         Insn::Xadd { bits, dst, src, src_rex } => Insn::Xadd { bits, dst: fix(dst), src, src_rex },
         Insn::SseMov { load, aligned, x, rm } => Insn::SseMov { load, aligned, x, rm: fix(rm) },
@@ -1498,6 +1595,8 @@ fn flag_fx(i: &Insn) -> FlagFx {
         Insn::Interp => (true, false, true),
         // mul / imul set the flags (all of them, the interpreter does), div / idiv leave them
         Insn::MulDiv { op, src, .. } => (false, op < 6, has_mem(&src)),
+        // (the arithmetic flags stay; it may leave for the interpreter: CR0.TS or EM)
+        Insn::X87 { .. } => (true, false, true),
         Insn::Cmpxchg { dst, .. } | Insn::Xadd { dst, .. } => (false, true, has_mem(&dst)),
         Insn::Rdtsc | Insn::Rdtscp => (false, false, false),
         Insn::IfFlag { .. } | Insn::Pushf | Insn::Swapgs => (true, false, true),
@@ -1760,6 +1859,7 @@ fn insn_regs(i: &Insn) -> (u16, u16) {
         Insn::JmpInd { src } => opd_regs(&src, &mut r, &mut w),
         Insn::Xchg { a, b, .. } => { opd_regs(&a, &mut r, &mut w); opd_regs(&b, &mut r, &mut w); },
         Insn::MulDiv { src, .. } => { opd_regs(&src, &mut r, &mut w); r |= 1 | 1 << 2; w |= 1 | 1 << 2; },
+        Insn::X87 { mem, .. } => opd_regs(&mem, &mut r, &mut w),
         Insn::Cmpxchg { dst, src, .. } | Insn::Xadd { dst, src, .. } => {
             opd_regs(&dst, &mut r, &mut w);
             let m = if src < 8 { 1u16 << src | if src >= 4 { 1 << (src - 4) } else { 0 } } else { 1 << src };
@@ -3285,6 +3385,43 @@ impl<'a> Gen<'a> {
                 self.write_opd_saved(&b, bits);
                 self.b.free_local_i64(ta);
                 self.b.free_local_i64(tb);
+            },
+            Insn::X87 { op, bits, mem } => {
+                self.ea_to_local(&mem);
+                // CR0.EM or TS: the interpreter runs it (and raises #NM)
+                self.b.load_fixed_i32(unsafe { crate::cpu::global_pointers::cr } as u32);
+                self.b.const_i32(crate::cpu::cpu::CR0_EM | crate::cpu::cpu::CR0_TS);
+                self.b.and_i32();
+                self.b.if_void();
+                self.retry_exit();
+                self.b.block_end();
+                let (_, store, pop) = x87_form(op).unwrap();
+                if !store {
+                    // the operand read here (a fault leaves before the FPU changes), then the operation
+                    self.b.const_i32(op as i32);
+                    self.read_opd_saved(&mem, bits);
+                    self.b.const_i64(0);
+                    self.b.const_i32(bits as i32);
+                    self.b.call_fn4_i32_i64_i64_i32_ret_i64("j64_x87");
+                    self.b.drop_();
+                }
+                else {
+                    // the value, written here, then the pop (a fault of the write leaves the stack as it was)
+                    self.b.const_i32(op as i32);
+                    self.b.const_i64(0);
+                    self.b.const_i64(0);
+                    self.b.const_i32(bits as i32);
+                    self.b.call_fn4_i32_i64_i64_i32_ret_i64("j64_x87");
+                    self.write_opd_saved(&mem, bits);
+                    if pop {
+                        self.b.const_i32(X87_POP as i32);
+                        self.b.const_i64(0);
+                        self.b.const_i64(0);
+                        self.b.const_i32(0);
+                        self.b.call_fn4_i32_i64_i64_i32_ret_i64("j64_x87");
+                        self.b.drop_();
+                    }
+                }
             },
             Insn::MulDiv { op, bits, src } => {
                 self.ea_to_local(&src);
